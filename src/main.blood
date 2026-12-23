@@ -1,5 +1,26 @@
 namespace bloodmap
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("bloodmap\n")?
+priv fn lap(what: str, mut t0: u64) needs { std.os.Libc } { let t = std.perf.now_ns(); std.os.write_stderr("$what ${(t - t0) / 1000}us\n"); t0 = t }
+
+pub fn main() needs {} fails { std.os.Errno } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        let a = std.os.args()
+        let t0 = std.perf.now_ns()
+        let root = std.os.DirFd.open_dir(a[0])?
+        defer std.os.DirFd.close_quiet(move root)
+        let t = walk_tree(root, a[0], .None, 6)
+        lap("walk", mut t0)
+        let which: Vec<u32> = []
+        for i in 0..t.files.len() { which.push(i.to_u32()) }
+        let parts = parse_files(root, t, which, 6)
+        lap("parse", mut t0)
+        let m = join_units(move t, move parts)
+        lap("join", mut t0)
+        let ranks = rank_symbols(m)
+        m.ranks = move ranks
+        lap("rank", mut t0)
+        write_database(m, a[1], 6)?
+        lap("write", mut t0)
+        std.os.write_stderr("files ${m.tree.files.len()} syms ${m.sym_count()} edges ${m.edge_count()} names ${m.names.len()}\n")
+    }
 }

@@ -1,0 +1,81 @@
+/// The cold path: read and parse every file in parallel, then join the workers' results.
+namespace bloodmap
+
+/// What reading one file found besides its symbols.
+@derive(Copy)
+pub struct Stat { file: u32, lines: u32, binary: bool }
+
+pub struct Parsed { unit: Unit, stats: Vec<Stat> }
+
+/// Reads and parses the files listed in `which`.
+pub fn parse_files(root: std.os.DirFd, t: Tree, which: Vec<u32>, workers: u64) -> Vec<Parsed> needs { std.os.Libc, std.tasks.Tasks } {
+    let next = std.sync.Atomic.new<u64>(0)
+    let parts = std.tasks.run_workers<Parsed>(std.num.min(workers, which.len() / 8 + 1), { (_w: u64) -> Parsed => parse_worker(root, t, which, next) })
+    let _ = std.sync.Atomic.into_inner<u64>(move next)
+    parts
+}
+
+priv fn parse_worker(root: std.os.DirFd, t: Tree, which: Vec<u32>, next: std.sync.Atomic<u64>) -> Parsed needs { std.os.Libc } {
+    let p = Parser.new()
+    let stats: Vec<Stat> = []
+    let buf = std.bytes.Bytes.with_capacity(65536)
+    loop {
+        let from = next.fetch_add(16, .Relaxed)
+        if from >= which.len() { break }
+        for i in from..std.num.min(from + 16, which.len()) {
+            let f = which[i]
+            let rec = t.files[f.to_u64()]
+            buf.clear()
+            let ok = try { read_into(root, t, rec, mut buf)?; true } catch { std.os.Errno { .. } => false }
+            let head = buf.view_range(0, std.num.min(buf.len(), 8000))
+            let binary = !ok || std.bytes.count_byte(head, 0) > 0
+            let lines: u32 = if binary { 0 } else if buf.len() > MAX_SCAN_BYTES { line_count(buf.view_of()) } else { p.parse(buf.view_of(), rec.lang, f) }
+            stats.push(Stat { file: f, lines, binary })
+        }
+    }
+    let Parser { unit, .. } = move p
+    Parsed { unit, stats }
+}
+
+/// Largest file whose lines are counted.
+priv const MAX_READ: u64 = 67_108_864
+
+priv fn read_into(root: std.os.DirFd, t: Tree, f: FileRec, mut buf: std.bytes.Bytes) needs { std.os.Libc } fails { std.os.Errno } {
+    if f.size == 0 || f.size > MAX_READ { return }
+    let fd = root.open_file_at_in(t.paths, f.off.to_u64(), f.len.to_u64())?
+    defer std.os.close_quiet(move fd)
+    // One spare byte, so that a file of the expected size reaches its end in one read.
+    while buf.len() < MAX_READ {
+        let got = buf.read_from_fd(fd, if buf.len() == 0 { f.size + 1 } else { 65536 })?
+        if got == 0 || buf.len() == f.size { break }
+    }
+}
+
+/// Joins the workers' units, rewriting their name ids to ids in one shared table.
+pub fn join_units(move t: Tree, move parts: Vec<Parsed>) -> Model {
+    let files = t.files.len()
+    let lines: Vec<u32> = Vec.filled(files, 0u32)
+    let units: Vec<Unit> = []
+    let names = Names.new()
+    for part in move parts {
+        let Parsed { unit, stats } = move part
+        for s in stats {
+            lines[s.file.to_u64()] = s.lines
+            if s.binary { t.files[s.file.to_u64()].lang = .Binary }
+        }
+        let ids: Vec<u32> = Vec.filled(unit.names.len(), NONE)
+        for i in 0..unit.syms.len() { unit.syms[i].name = shared_id(unit.names, unit.syms[i].name, mut ids, mut names) }
+        for i in 0..unit.edges.len() { unit.edges[i].dst = shared_id(unit.names, unit.edges[i].dst, mut ids, mut names) }
+        let Unit { names: _own, syms, edges, sigs } = move unit
+        units.push(Unit { names: Names.empty(), syms, edges, sigs })
+    }
+    let (roots, root_of) = package_roots(t)
+    Model { tree: move t, lines, roots, root_of, names, units, ranks: [] }
+}
+
+@inline
+priv fn shared_id(from: Names, id: u32, mut ids: Vec<u32>, mut to: Names) -> u32 {
+    let at = id.to_u64()
+    if ids[at] == NONE { ids[at] = to.intern_hashed(from.text(id), from.ents[at].hash) }
+    ids[at]
+}

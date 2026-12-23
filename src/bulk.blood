@@ -1,0 +1,515 @@
+/// Writes a whole index as a SQLite 3 database file, page by page, with no SQL involved.
+///
+/// Inserting row by row costs seconds on a large repository. Here every b-tree is built bottom-up
+/// from input that is already sorted, so each page is written once and packed full, and the trees
+/// are built in parallel. The result is an ordinary WAL-mode database.
+///
+/// Format reference: <https://www.sqlite.org/fileformat2.html>
+namespace bloodmap
+
+priv const PAGE: u64 = 4096
+/// Pages are handed to a tree in runs of this many, so that trees can grow side by side.
+priv const RUN: u32 = 16
+
+priv const LEAF_TABLE: u8 = 0x0D
+priv const LEAF_INDEX: u8 = 0x0A
+priv const NODE_TABLE: u8 = 0x05
+priv const NODE_INDEX: u8 = 0x02
+
+/// Everything the database will hold, in memory. File `i` gets id `i + 1`; symbols and edges are
+/// numbered from 1 in unit order. `Sym.name` and `Edge.dst` are ids in `names`.
+pub struct Model {
+    tree: Tree
+    lines: Vec<u32>
+    roots: Vec<str>
+    root_of: Vec<u32>
+    names: Names
+    units: Vec<Unit>
+    /// One per symbol, in id order.
+    ranks: Vec<f32>
+}
+
+pub fn Model.sym_count(m: Model) -> u64 { let n: u64 = 0; for i in 0..m.units.len() { n += m.units[i].syms.len() }; n }
+pub fn Model.edge_count(m: Model) -> u64 { let n: u64 = 0; for i in 0..m.units.len() { n += m.units[i].edges.len() }; n }
+
+/// About how many tokens a model needs to read `bytes` bytes of source.
+pub fn tokens_of(bytes: u64) -> u64 { (bytes + 3) / 4 }
+
+// ---- schema ----
+
+priv struct Object { index: bool, name: str, table: str, sql: str }
+
+/// In the order their root pages are stored. An empty `sql` marks the index SQLite makes for `UNIQUE`.
+priv const OBJECTS: [Object; 10] = [
+    Object { index: false, name: "files", table: "files", sql: "CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, mtime_ns INTEGER, size INTEGER, lang TEXT, token_count INTEGER, pkg_root TEXT, line_count INTEGER)" },
+    Object { index: true, name: "sqlite_autoindex_files_1", table: "files", sql: "" },
+    Object { index: false, name: "symbols", table: "symbols", sql: "CREATE TABLE symbols(id INTEGER PRIMARY KEY, file_id INTEGER, name TEXT, kind TEXT, signature TEXT, start_line INTEGER, end_line INTEGER, exported INTEGER, rank_score REAL)" },
+    Object { index: false, name: "edges", table: "edges", sql: "CREATE TABLE edges(src_file_id INTEGER, src_sym TEXT, dst_name TEXT, edge_kind TEXT, line INTEGER)" },
+    Object { index: true, name: "files_pkg", table: "files", sql: "CREATE INDEX files_pkg ON files(pkg_root)" },
+    Object { index: true, name: "symbols_name", table: "symbols", sql: "CREATE INDEX symbols_name ON symbols(name)" },
+    Object { index: true, name: "symbols_file", table: "symbols", sql: "CREATE INDEX symbols_file ON symbols(file_id)" },
+    Object { index: true, name: "symbols_rank", table: "symbols", sql: "CREATE INDEX symbols_rank ON symbols(exported, rank_score)" },
+    Object { index: true, name: "edges_dst", table: "edges", sql: "CREATE INDEX edges_dst ON edges(dst_name)" },
+    Object { index: true, name: "edges_file", table: "edges", sql: "CREATE INDEX edges_file ON edges(src_file_id)" },
+]
+
+/// The trees to build, slowest first so that none is left running alone at the end.
+priv const BUILD_ORDER: [u64; 10] = [3, 8, 9, 2, 5, 7, 6, 0, 1, 4]
+
+// ---- records ----
+
+@inline
+priv fn varint(mut b: std.bytes.Bytes, x: u64) {
+    if x < 128 { b.push_byte(x.to_u8()); return }
+    if x < 16384 { b.push_byte((x >> 7).to_u8() | 0x80); b.push_byte((x & 0x7F).to_u8()); return }
+    if x < 2_097_152 { b.push_byte((x >> 14).to_u8() | 0x80); b.push_byte(((x >> 7) & 0x7F).to_u8() | 0x80); b.push_byte((x & 0x7F).to_u8()); return }
+    // Rowids and lengths stay far below 2^35.
+    b.push_byte(((x >> 28) & 0x7F).to_u8() | 0x80)
+    b.push_byte(((x >> 21) & 0x7F).to_u8() | 0x80)
+    b.push_byte(((x >> 14) & 0x7F).to_u8() | 0x80)
+    b.push_byte(((x >> 7) & 0x7F).to_u8() | 0x80)
+    b.push_byte((x & 0x7F).to_u8())
+}
+
+/// One record under construction: the serial types, then the values.
+priv struct Rec { head: std.bytes.Bytes, body: std.bytes.Bytes }
+
+priv fn Rec.new() -> Rec { Rec { head: std.bytes.Bytes.with_capacity(64), body: std.bytes.Bytes.with_capacity(1024) } }
+priv fn Rec.clear(mut r: Rec) { r.head.clear(); r.body.clear() }
+priv fn Rec.null(mut r: Rec) { r.head.push_byte(0) }
+
+@inline
+priv fn Rec.text(mut r: Rec, t: [u8]) { varint(mut r.head, t.len() * 2 + 13); r.body.push_bytes(t) }
+
+@inline
+priv fn Rec.int(mut r: Rec, v: i64) {
+    if v == 0 { r.head.push_byte(8) }
+    else if v == 1 { r.head.push_byte(9) }
+    else if v >= 0 && v < 128 { r.head.push_byte(1); r.body.push_byte(v.to_u8()) }
+    else if v >= 0 && v < 32768 { r.head.push_byte(2); r.body.push_u16_be(v.to_u16()) }
+    else if v >= 0 && v < 8_388_608 { r.head.push_byte(3); r.body.push_u24_be(v.to_u32()) }
+    else if v >= 0 && v < 2_147_483_648 { r.head.push_byte(4); r.body.push_u32_be(v.to_u32()) }
+    else { r.head.push_byte(6); r.body.push_u64_be(if v >= 0 { v.to_u64() } else { (v - std.i64.MIN).to_u64() | (1u64 << 63) }) }
+}
+
+priv fn Rec.real(mut r: Rec, v: f64) { r.head.push_byte(7); r.body.push_u64_be(v.to_bits()) }
+
+/// The record's length in bytes. Headers here are always short enough for a one-byte length.
+@inline
+priv fn Rec.len(r: Rec) -> u64 { 1 + r.head.len() + r.body.len() }
+
+@inline
+priv fn Rec.write(r: Rec, mut out: std.bytes.Bytes) {
+    out.push_byte((r.head.len() + 1).to_u8())
+    out.push_bytes(r.head.view_of())
+    out.push_bytes(r.body.view_of())
+}
+
+// ---- pages ----
+
+/// Where one tree's finished pages go: a buffered run of page numbers claimed from `next`.
+priv struct Sink { buf: std.bytes.Bytes, first: u32, used: u32 }
+
+priv struct Level { cells: std.bytes.Bytes, offs: Vec<u32> }
+
+/// A b-tree growing from its leaves up. `levels[0]` is the leaf being filled.
+priv struct Btree { index: bool, levels: Vec<Level>, cell: std.bytes.Bytes, sink: Sink, last_key: u64 }
+
+priv struct Dest { fd: std.os.Fd, next: std.sync.Atomic<u32> }
+
+priv fn Btree.new(index: bool) -> Btree {
+    Btree {
+        index, levels: [Level { cells: std.bytes.Bytes.with_capacity(PAGE), offs: [] }], cell: std.bytes.Bytes.with_capacity(PAGE),
+        sink: Sink { buf: std.bytes.Bytes.with_capacity(PAGE * RUN.to_u64()), first: 0, used: RUN }, last_key: 0,
+    }
+}
+
+priv fn Sink.flush(mut s: Sink, to: Dest) needs { std.os.Libc } fails { std.os.Errno } {
+    pwrite_all(to.fd, s.buf.view_of(), (s.first.to_u64() - 1) * PAGE)?
+    s.buf.clear()
+}
+
+priv fn pwrite_all(fd: std.os.Fd, d: [u8], at: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    let done: u64 = 0
+    while done < d.len() { done += fd.pwrite(d[done..d.len()], at + done)? }
+}
+
+/// Writes the first `n` cells of `lv` as a page of type `kind` and returns its number.
+priv fn Sink.page(mut s: Sink, to: Dest, lv: Level, n: u64, kind: u8, right: u32) -> u32 needs { std.os.Libc } fails { std.os.Errno } {
+    if s.used == RUN {
+        if s.buf.len() > 0 { s.flush(to)? }
+        s.first = to.next.fetch_add(RUN, .Relaxed)
+        s.used = 0
+    }
+    let id = s.first + s.used
+    s.used += 1
+    let size = if n < lv.offs.len() { lv.offs[n].to_u64() } else { lv.cells.len() }
+    let from = PAGE - size
+    s.buf.push_byte(kind)
+    s.buf.push_u16_be(0)
+    s.buf.push_u16_be(n.to_u16())
+    s.buf.push_u16_be(from.to_u16())
+    s.buf.push_byte(0)
+    let head: u64 = 8
+    if kind == NODE_TABLE || kind == NODE_INDEX { s.buf.push_u32_be(right); head = 12 }
+    for i in 0..n { s.buf.push_u16_be(from.to_u16() + lv.offs[i].to_u16()) }
+    s.buf.resize(s.buf.len() + from - head - n * 2, 0)
+    s.buf.push_bytes(lv.cells.view_range(0, size))
+    id
+}
+
+priv fn Level.push(mut lv: Level, cell: [u8]) { lv.offs.push(lv.cells.len().to_u32()); lv.cells.push_bytes(cell) }
+
+@inline
+priv fn Level.fits(lv: Level, len: u64, head: u64) -> bool { head + (lv.offs.len() + 1) * 2 + lv.cells.len() + len <= PAGE }
+
+/// Keeps only the cells from `n` on.
+priv fn Level.keep_from(mut lv: Level, n: u64) {
+    let rest = std.bytes.Bytes.new()
+    let offs: Vec<u32> = []
+    if n < lv.offs.len() {
+        let base = lv.offs[n]
+        rest.push_bytes(lv.cells.view_range(base.to_u64(), lv.cells.len()))
+        for i in n..lv.offs.len() { offs.push(lv.offs[i] - base) }
+    }
+    lv.cells.clear()
+    lv.cells.push_bytes(rest.view_of())
+    lv.offs = move offs
+}
+
+priv fn Level.cell(lv: Level, i: u64) -> [u8] {
+    lv.cells.view_range(lv.offs[i].to_u64(), if i + 1 < lv.offs.len() { lv.offs[i + 1].to_u64() } else { lv.cells.len() })
+}
+
+/// Adds a row to a table. Rowids must ascend.
+priv fn Btree.row(mut t: Btree, to: Dest, rowid: u64, r: Rec) needs { std.os.Libc } fails { std.os.Errno } {
+    t.cell.clear()
+    varint(mut t.cell, r.len())
+    varint(mut t.cell, rowid)
+    r.write(mut t.cell)
+    if !t.levels[0].fits(t.cell.len(), 8) {
+        let n = t.levels[0].offs.len()
+        let page = t.sink.page(to, t.levels[0], n, LEAF_TABLE, 0)?
+        t.levels[0].keep_from(n)
+        let key = t.last_key
+        t.child(to, 1, page, key)?
+    }
+    t.levels[0].push(t.cell.view_of())
+    t.last_key = rowid
+}
+
+/// Links a finished table page, whose largest rowid is `key`, into level `at`.
+priv fn Btree.child(mut t: Btree, to: Dest, at: u64, page: u32, key: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    if at == t.levels.len() { t.levels.push(Level { cells: std.bytes.Bytes.new(), offs: [] }) }
+    let c = std.bytes.Bytes.new()
+    c.push_u32_be(page)
+    varint(mut c, key)
+    if !t.levels[at].fits(c.len(), 12) {
+        // The last cell moves on with the new one, so the next node never ends up with one child.
+        let n = t.levels[at].offs.len() - 2
+        let (right, up_key) = node_cell(t.levels[at].cell(n))
+        let done = t.sink.page(to, t.levels[at], n, NODE_TABLE, right)?
+        t.levels[at].keep_from(n + 1)
+        t.child(to, at + 1, done, up_key)?
+    }
+    t.levels[at].push(c.view_of())
+}
+
+priv fn node_cell(c: [u8]) -> (u32, u64) {
+    let key: u64 = 0
+    for i in 4..c.len() { key = (key << 7) | (c[i] & 0x7F).to_u64() }
+    (be32(c), key)
+}
+
+priv fn be32(c: [u8]) -> u32 { (c[0].to_u32() << 24) | (c[1].to_u32() << 16) | (c[2].to_u32() << 8) | c[3].to_u32() }
+
+/// Adds an entry to an index. Entries must ascend.
+priv fn Btree.entry(mut t: Btree, to: Dest, r: Rec) needs { std.os.Libc } fails { std.os.Errno } {
+    t.cell.clear()
+    varint(mut t.cell, r.len())
+    r.write(mut t.cell)
+    if !t.levels[0].fits(t.cell.len(), 8) {
+        // An index keeps each entry once, so the leaf's last entry moves up to separate it from the next.
+        let n = t.levels[0].offs.len() - 1
+        let page = t.sink.page(to, t.levels[0], n, LEAF_INDEX, 0)?
+        let up = std.bytes.Bytes.with_capacity(1024)
+        up.push_u32_be(page)
+        up.push_bytes(t.levels[0].cell(n))
+        t.levels[0].keep_from(n + 1)
+        t.divider(to, 1, up)?
+    }
+    t.levels[0].push(t.cell.view_of())
+}
+
+/// Adds `cell` (a child page, then the entry above everything in it) to level `at` of an index.
+priv fn Btree.divider(mut t: Btree, to: Dest, at: u64, cell: std.bytes.Bytes) needs { std.os.Libc } fails { std.os.Errno } {
+    if at == t.levels.len() { t.levels.push(Level { cells: std.bytes.Bytes.new(), offs: [] }) }
+    if !t.levels[at].fits(cell.len(), 12) {
+        let n = t.levels[at].offs.len() - 1
+        let right = be32(t.levels[at].cell(n))
+        let done = t.sink.page(to, t.levels[at], n, NODE_INDEX, right)?
+        let up = std.bytes.Bytes.with_capacity(1024)
+        up.push_u32_be(done)
+        let last = t.levels[at].cell(n)
+        up.push_bytes(last[4..last.len()])
+        t.levels[at].keep_from(n + 1)
+        t.divider(to, at + 1, up)?
+    }
+    t.levels[at].push(cell.view_of())
+}
+
+/// Writes the unfinished right edge of the tree and returns its root page.
+priv fn Btree.finish(mut t: Btree, to: Dest) -> u32 needs { std.os.Libc } fails { std.os.Errno } {
+    let page = t.sink.page(to, t.levels[0], t.levels[0].offs.len(), if t.index { LEAF_INDEX } else { LEAF_TABLE }, 0)?
+    let at: u64 = 1
+    while at < t.levels.len() {
+        page = t.sink.page(to, t.levels[at], t.levels[at].offs.len(), if t.index { NODE_INDEX } else { NODE_TABLE }, page)?
+        at += 1
+    }
+    // The rest of the last run is written as zeros; `write_free_list` accounts for it.
+    t.sink.buf.resize(RUN.to_u64() * PAGE, 0)
+    t.sink.flush(to)?
+    page
+}
+
+// ---- the trees ----
+
+/// A finished tree's root page, and the pages `spare..spare + spares` it claimed but did not need.
+priv struct Built { which: u64, root: u32, spare: u32, spares: u32, err: Option<std.os.Errno> }
+
+/// `order[start[k]..start[k + 1]]` lists, ascending, the items whose key is `k`.
+priv fn bucket(keys: Vec<u32>, count: u64) -> Vec<u32> {
+    let start: Vec<u32> = Vec.filled(count + 1, 0u32)
+    for i in 0..keys.len() { start[keys[i].to_u64() + 1] += 1 }
+    for k in 0..count { start[k + 1] += start[k] }
+    let order: Vec<u32> = Vec.filled(keys.len(), 0u32)
+    for i in 0..keys.len() {
+        let k = keys[i].to_u64()
+        order[start[k].to_u64()] = i.to_u32()
+        start[k] += 1
+    }
+    order
+}
+
+/// Name ids in byte order of their text, and each id's place in that order.
+priv struct NameOrder { sorted: Vec<u32>, place: Vec<u32> }
+
+priv fn order_names(names: Names) -> NameOrder {
+    let keyed: Vec<(u64, u32)> = Vec.with_capacity(names.len())
+    for i in 0..names.len() { keyed.push((path_prefix(names.text(i.to_u32())), i.to_u32())) }
+    keyed.sort_unstable_by({ (a: (u64, u32), b: (u64, u32)) -> Ordering =>
+        if a.0 != b.0 { a.0.cmp(b.0) } else { std.bytes.cmp(names.text(a.1), names.text(b.1)) }
+    })
+    let place: Vec<u32> = Vec.filled(names.len(), 0u32)
+    let sorted: Vec<u32> = Vec.with_capacity(names.len())
+    for i in 0..keyed.len() { place[keyed[i].1.to_u64()] = i.to_u32(); sorted.push(keyed[i].1) }
+    NameOrder { sorted, place }
+}
+
+priv fn build(which: u64, m: Model, order: NameOrder, to: Dest) -> Built needs { std.os.Libc } fails { std.os.Errno } {
+    let t = Btree.new(OBJECTS[which].index)
+    let r = Rec.new()
+    match which {
+        0 => for i in 0..m.tree.files.len() {
+            let f = m.tree.files[i]
+            r.clear()
+            r.null()
+            r.text(m.tree.path(i))
+            r.int(f.mtime)
+            r.int(f.size.to_i64())
+            r.text(f.lang.name())
+            r.int(tokens_of(f.size).to_i64())
+            r.text(m.roots[m.root_of[i].to_u64()])
+            r.int(m.lines[i].to_i64())
+            t.row(to, i + 1, r)?
+        }
+        1 => for i in 0..m.tree.files.len() {
+            r.clear()
+            r.text(m.tree.path(i))
+            r.int(i.to_i64() + 1)
+            t.entry(to, r)?
+        }
+        2 => {
+            let id: u64 = 0
+            for u in 0..m.units.len() {
+                for k in 0..m.units[u].syms.len() {
+                    let s = m.units[u].syms[k]
+                    r.clear()
+                    r.null()
+                    r.int(s.file.to_i64() + 1)
+                    r.text(m.names.text(s.name))
+                    r.text(s.kind.name())
+                    r.text(m.units[u].sig(s))
+                    r.int(s.start.to_i64())
+                    r.int(s.end.to_i64())
+                    r.int(if s.exported { 1 } else { 0 })
+                    r.real(m.ranks[id].to_f64())
+                    id += 1
+                    t.row(to, id, r)?
+                }
+            }
+        }
+        3 => {
+            let id: u64 = 0
+            for u in 0..m.units.len() {
+                for k in 0..m.units[u].edges.len() {
+                    let e = m.units[u].edges[k]
+                    r.clear()
+                    r.int(e.file.to_i64() + 1)
+                    if e.src == NONE { r.null() } else { r.text(m.names.text(m.units[u].syms[e.src.to_u64()].name)) }
+                    r.text(m.names.text(e.dst))
+                    r.text(e.kind.name())
+                    r.int(e.line.to_i64())
+                    id += 1
+                    t.row(to, id, r)?
+                }
+            }
+        }
+        4 => {
+            let by: Vec<u32> = Vec.with_capacity(m.roots.len())
+            for i in 0..m.roots.len() { by.push(i.to_u32()) }
+            by.sort_by({ (a: u32, b: u32) -> Ordering => std.bytes.cmp(m.roots[a.to_u64()], m.roots[b.to_u64()]) })
+            let place: Vec<u32> = Vec.filled(by.len(), 0u32)
+            for i in 0..by.len() { place[by[i].to_u64()] = i.to_u32() }
+            let keys: Vec<u32> = Vec.with_capacity(m.root_of.len())
+            for i in 0..m.root_of.len() { keys.push(place[m.root_of[i].to_u64()]) }
+            for i in bucket(keys, by.len()) {
+                r.clear()
+                r.text(m.roots[m.root_of[i.to_u64()].to_u64()])
+                r.int(i.to_i64() + 1)
+                t.entry(to, r)?
+            }
+        }
+        7 => {
+            let keys: Vec<u64> = Vec.with_capacity(m.ranks.len())
+            for u in 0..m.units.len() {
+                for k in 0..m.units[u].syms.len() {
+                    let id = keys.len()
+                    // Ranks are positive, so their bits order like their values.
+                    keys.push((if m.units[u].syms[k].exported { 1u64 << 63 } else { 0u64 }) | (m.ranks[id].to_bits().to_u64() << 32) | id)
+                }
+            }
+            std.slice.sort_u64(mut keys)
+            for i in 0..keys.len() {
+                let k = keys[i]
+                r.clear()
+                r.int((k >> 63).to_i64())
+                r.real(m.ranks[k & 0xFFFF_FFFF].to_f64())
+                r.int((k & 0xFFFF_FFFF).to_i64() + 1)
+                t.entry(to, r)?
+            }
+        }
+        _ => {
+            // The four indexes on a name or a file of a symbol or an edge.
+            let by_name = which == 5 || which == 8
+            let keys: Vec<u32> = Vec.with_capacity(if which == 5 || which == 6 { m.sym_count() } else { m.edge_count() })
+            for u in 0..m.units.len() {
+                if which == 5 { for k in 0..m.units[u].syms.len() { keys.push(order.place[m.units[u].syms[k].name.to_u64()]) } }
+                else if which == 6 { for k in 0..m.units[u].syms.len() { keys.push(m.units[u].syms[k].file) } }
+                else if which == 8 { for k in 0..m.units[u].edges.len() { keys.push(order.place[m.units[u].edges[k].dst.to_u64()]) } }
+                else { for k in 0..m.units[u].edges.len() { keys.push(m.units[u].edges[k].file) } }
+            }
+            let items = bucket(keys, if by_name { m.names.len() } else { m.tree.files.len() })
+            for j in 0..items.len() {
+                let i = items[j]
+                let key = keys[i.to_u64()].to_u64()
+                r.clear()
+                if by_name { r.text(m.names.text(order.sorted[key])) } else { r.int(key.to_i64() + 1) }
+                r.int(i.to_i64() + 1)
+                t.entry(to, r)?
+            }
+        }
+    }
+    let root = t.finish(to)?
+    Built { which, root, spare: t.sink.first + t.sink.used, spares: RUN - t.sink.used, err: .None }
+}
+
+
+
+/// Writes `m` to a new database at `path`.
+pub fn write_database(m: Model, path: str, workers: u64) needs { std.os.Libc, std.tasks.Tasks } fails { std.os.Errno } {
+    let fd = std.os.open(path, std.os.O_RDWR | std.os.O_CREAT | std.os.O_TRUNC, 0o644)?
+    let to = Dest { fd: move fd, next: std.sync.Atomic.new<u32>(2) }
+    let r = try write_trees(m, to, workers)
+    let Dest { fd: done, next } = move to
+    let _ = std.sync.Atomic.into_inner<u32>(move next)
+    std.os.close_quiet(move done)
+    if r is .Err(e) { fail e }
+}
+
+priv fn write_trees(m: Model, to: Dest, workers: u64) needs { std.os.Libc, std.tasks.Tasks } fails { std.os.Errno } {
+    let order = order_names(m.names)
+    let turn = std.sync.Atomic.new<u64>(0)
+    let parts = std.tasks.run_workers<Vec<Built>>(std.num.min(workers, 10), { (_w: u64) -> Vec<Built> =>
+        let out: Vec<Built> = []
+        loop {
+            let i = turn.fetch_add(1, .Relaxed)
+            if i >= 10 { break }
+            let which = BUILD_ORDER[i]
+            let r = try build(which, m, order, to)
+            if r is .Ok(b) { out.push(b) } else if r is .Err(e) { out.push(Built { which, root: 0, spare: 0, spares: 0, err: .Some(e) }) }
+        }
+        out
+    })
+    let _ = std.sync.Atomic.into_inner<u64>(move turn)
+    let roots: [u32; 10] = [0u32; 10]
+    let spare: Vec<u32> = []
+    for part in parts { for b in part {
+        if b.err is .Some(e) { fail e }
+        roots[b.which] = b.root
+        for p in 0..b.spares { spare.push(b.spare + p) }
+    } }
+    write_free_list(to.fd, spare)?
+    write_first_page(to.fd, roots, to.next.load(.Relaxed) - 1, spare)?
+}
+
+/// Makes `spare[0]` the free list's one trunk page, holding all the others.
+priv fn write_free_list(fd: std.os.Fd, spare: Vec<u32>) needs { std.os.Libc } fails { std.os.Errno } {
+    if spare.len() == 0 { return }
+    let p = std.bytes.Bytes.new()
+    p.push_u32_be(0)
+    p.push_u32_be(spare.len().to_u32() - 1)
+    for i in 1..spare.len() { p.push_u32_be(spare[i]) }
+    pwrite_all(fd, p.view_of(), (spare[0].to_u64() - 1) * PAGE)?
+}
+
+/// Page 1: the file header and the schema table, which make everything else reachable.
+priv fn write_first_page(fd: std.os.Fd, roots: [u32; 10], pages: u32, spare: Vec<u32>) needs { std.os.Libc } fails { std.os.Errno } {
+    let p = std.bytes.Bytes.with_capacity(PAGE)
+    p.push_str("SQLite format 3")
+    p.push_byte(0)
+    p.push_u16_be(PAGE.to_u16())
+    for b in [2u8, 2, 0, 64, 32, 32] { p.push_byte(b) } // WAL for writing and for reading
+    // change counter, page count, free list, schema cookie, schema format, cache size, vacuum, UTF-8
+    for v in [1u32, pages, if spare.len() > 0 { spare[0] } else { 0 }, spare.len().to_u32(), 1, 4, 0, 0, 1, 0, 0, 0] { p.push_u32_be(v) }
+    p.resize(92, 0)
+    p.push_u32_be(1)
+    p.push_u32_be(3_045_000)
+
+    let cells = std.bytes.Bytes.new()
+    let offs: Vec<u64> = []
+    let r = Rec.new()
+    for i in 0..10u64 {
+        let o = OBJECTS[i]
+        r.clear()
+        r.text(if o.index { b"index" } else { b"table" })
+        r.text(o.name)
+        r.text(o.table)
+        r.int(roots[i].to_i64())
+        if o.sql.len() == 0 { r.null() } else { r.text(o.sql) }
+        offs.push(cells.len())
+        varint(mut cells, r.len())
+        varint(mut cells, i + 1)
+        r.write(mut cells)
+    }
+    let from = PAGE - cells.len()
+    p.push_byte(LEAF_TABLE)
+    p.push_u16_be(0)
+    p.push_u16_be(10)
+    p.push_u16_be(from.to_u16())
+    p.push_byte(0)
+    for i in 0..offs.len() { p.push_u16_be((from + offs[i]).to_u16()) }
+    p.resize(from, 0)
+    p.push_bytes(cells.view_of())
+    pwrite_all(fd, p.view_of(), 0)?
+}

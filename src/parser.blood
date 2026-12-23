@@ -39,6 +39,9 @@ pub struct Edge { file: u32, src: u32, dst: u32, line: u32, kind: EdgeKind }
 /// Everything one worker extracted, across all the files it scanned.
 pub struct Unit { names: Names, syms: Vec<Sym>, edges: Vec<Edge>, sigs: std.bytes.Bytes }
 
+/// The signature text of `s`.
+pub fn Unit.sig(u: Unit, s: Sym) -> [u8] { u.sigs.view_range(s.sig_off.to_u64(), s.sig_off.to_u64() + s.sig_len.to_u64()) }
+
 pub fn Unit.new() -> Unit { Unit { names: Names.new(), syms: [], edges: [], sigs: std.bytes.Bytes.new() } }
 
 // Per-file facts about a name, used to decide which bare identifiers are worth a `ref` edge.

@@ -41,6 +41,9 @@ pub fn Names.new() -> Names {
     n
 }
 
+/// An interner with nothing in it, to leave behind when one is no longer needed.
+pub fn Names.empty() -> Names { Names { bytes: std.bytes.Bytes.new(), ents: [], slots: [] } }
+
 pub fn Names.len(n: Names) -> u64 { n.ents.len() }
 
 /// The text of `id`.

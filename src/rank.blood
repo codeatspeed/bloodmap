@@ -1,0 +1,100 @@
+/// Scores symbols by how much of the repository leans on them: PageRank over files, where a file
+/// links to whichever files define the names it uses, and each symbol collects what flows through it.
+namespace bloodmap
+
+priv const ROUNDS: u64 = 12
+priv const DAMPING: f32 = 0.85
+
+/// Method names from standard libraries. A call to one says nothing about a definition that
+/// happens to share the name.
+priv const COMMON: [str; 74] = [
+    "get", "set", "has", "add", "len", "push", "pop", "map", "filter", "forEach", "join", "split", "slice", "then", "catch", "next",
+    "new", "from", "into", "iter", "clone", "unwrap", "expect", "is_empty", "to_string", "toString", "close", "read", "write", "open",
+    "append", "extend", "keys", "values", "items", "entries", "find", "index", "indexOf", "includes", "replace", "trim", "concat", "reduce",
+    "some", "every", "sort", "format", "print", "log", "error", "Error", "test", "main", "init", "run", "call", "apply", "bind", "delete",
+    "clear", "insert", "remove", "contains", "default", "update", "start", "stop", "reset", "size", "count", "name", "type", "value",
+]
+
+/// One use of a name by a file, however many times the file uses it.
+@derive(Copy)
+priv struct Link { file: u32, name: u32 }
+
+/// Every name's definitions: `syms[start[n]..start[n + 1]]` are the symbols called `n`.
+priv struct Defs { start: Vec<u32>, syms: Vec<u32>, file: Vec<u32> }
+
+/// Whether a use of a name can mean this kind of symbol.
+priv fn is_target(k: Kind) -> bool { k != .Impl && k != .Heading && k != .Module }
+
+priv fn defs_of(m: Model) -> Defs {
+    let start: Vec<u32> = Vec.filled(m.names.len() + 1, 0u32)
+    let file: Vec<u32> = Vec.with_capacity(m.sym_count())
+    for u in 0..m.units.len() { for k in 0..m.units[u].syms.len() {
+        let s = m.units[u].syms[k]
+        file.push(s.file)
+        if is_target(s.kind) { start[s.name.to_u64() + 1] += 1 }
+    } }
+    for n in 0..m.names.len() { start[n + 1] += start[n] }
+    let fill = start.clone()
+    let syms: Vec<u32> = Vec.filled(start[m.names.len()].to_u64(), 0u32)
+    let id: u32 = 0
+    for u in 0..m.units.len() { for k in 0..m.units[u].syms.len() {
+        let s = m.units[u].syms[k]
+        if is_target(s.kind) {
+            let n = s.name.to_u64()
+            syms[fill[n].to_u64()] = id
+            fill[n] += 1
+        }
+        id += 1
+    } }
+    Defs { start, syms, file }
+}
+
+/// A score per symbol, in id order; the average file is worth 1.
+pub fn rank_symbols(m: Model) -> Vec<f32> {
+    let defs = defs_of(m)
+    let files = m.tree.files.len()
+    let common: Vec<bool> = Vec.filled(m.names.len(), false)
+    for n in 0..m.names.len() {
+        let t = m.names.text(n.to_u32())
+        for c in 0..COMMON.len() { if std.bytes.eq(t, COMMON[c]) { common[n] = true; break } }
+    }
+    // A file's links are consecutive because one worker reads a whole file.
+    let links: Vec<Link> = []
+    let out: Vec<u32> = Vec.filled(files, 0u32)
+    let seen: Vec<u32> = Vec.filled(m.names.len(), NONE)
+    for u in 0..m.units.len() { for k in 0..m.units[u].edges.len() {
+        let e = m.units[u].edges[k]
+        let n = e.dst.to_u64()
+        if seen[n] == e.file || common[n] || defs.start[n] == defs.start[n + 1] { continue }
+        seen[n] = e.file
+        links.push(Link { file: e.file, name: e.dst })
+        out[e.file.to_u64()] += 1
+    } }
+
+    let rank: Vec<f32> = Vec.filled(files, 1.0f32)
+    let share: Vec<f32> = Vec.filled(files, 0.0f32)
+    let scores: Vec<f32> = Vec.filled(defs.file.len(), 0.0f32)
+    for round in 0..ROUNDS {
+        for f in 0..files { share[f] = if out[f] > 0 { rank[f] * DAMPING / out[f].to_f32() } else { 0.0 }; rank[f] = 1.0 - DAMPING }
+        let last = round + 1 == ROUNDS
+        for i in 0..links.len() {
+            let l = links[i]
+            let from = defs.start[l.name.to_u64()].to_u64()
+            let to = defs.start[l.name.to_u64() + 1].to_u64()
+            // A name with many definitions is weak evidence for any one of them.
+            let count = (to - from).to_f32()
+            let w = share[l.file.to_u64()] / (if count > 4.0 { count * count / 4.0 } else { count })
+            if count > 64.0 { continue }
+            for d in from..to {
+                let s = defs.syms[d].to_u64()
+                let own = defs.file[s] == l.file
+                if !own { rank[defs.file[s].to_u64()] += w }
+                // Use inside the defining file counts, but far less.
+                if last { scores[s] += if own { w * 0.1 } else { w } }
+            }
+        }
+    }
+    // The defining file's own rank separates symbols nobody refers to by name.
+    for s in 0..scores.len() { scores[s] = scores[s] + rank[defs.file[s].to_u64()] * 0.01 }
+    scores
+}
