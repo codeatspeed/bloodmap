@@ -14,8 +14,8 @@ priv const LEAF_INDEX: u8 = 0x0A
 priv const NODE_TABLE: u8 = 0x05
 priv const NODE_INDEX: u8 = 0x02
 
-/// Everything the database will hold, in memory. File `i` gets id `i + 1`; symbols and edges are
-/// numbered from 1 in unit order. `Sym.name` and `Edge.dst` are ids in `names`.
+/// Everything the database will hold, in memory. File `i` gets id `i + 1`, edges are numbered from 1
+/// in unit order, and symbols by rank (see `SymOrder`). `Sym.name` and `Edge.dst` are ids in `names`.
 pub struct Model {
     tree: Tree
     lines: Vec<u32>
@@ -23,7 +23,7 @@ pub struct Model {
     root_of: Vec<u32>
     names: Names
     units: Vec<Unit>
-    /// One per symbol, in id order.
+    /// One per symbol, in unit order.
     ranks: Vec<f32>
 }
 
@@ -305,7 +305,30 @@ priv fn order_names(names: Names) -> NameOrder {
     NameOrder { sorted, place }
 }
 
-priv fn build(which: u64, m: Model, order: NameOrder, to: Dest) -> Built needs { std.os.Libc } fails { std.os.Errno } {
+/// A symbol's place in the model, and its rank.
+@derive(Copy)
+priv struct SymAt { unit: u32, at: u32, rank: f32 }
+
+/// The symbols in id order: exported ones first, best first. `map` reads from the top of this
+/// order, so its rows sit side by side on a few pages.
+priv fn order_symbols(m: Model) -> Vec<SymAt> {
+    let all: Vec<SymAt> = Vec.with_capacity(m.ranks.len())
+    let keys: Vec<u64> = Vec.with_capacity(m.ranks.len())
+    for u in 0..m.units.len() { for k in 0..m.units[u].syms.len() {
+        let rank = m.ranks[all.len()]
+        // Ranks are positive, so their bits order like their values.
+        keys.push((if m.units[u].syms[k].exported { 0u64 } else { 1u64 << 63 }) | ((0x7FFF_FFFF - rank.to_bits().to_u64()) << 32) | all.len())
+        all.push(SymAt { unit: u.to_u32(), at: k.to_u32(), rank })
+    } }
+    std.slice.sort_u64(mut keys)
+    let out: Vec<SymAt> = Vec.with_capacity(keys.len())
+    for k in keys { out.push(all[k & 0xFFFF_FFFF]) }
+    out
+}
+
+priv fn Model.sym(m: Model, a: SymAt) -> Sym { m.units[a.unit.to_u64()].syms[a.at.to_u64()] }
+
+priv fn build(which: u64, m: Model, order: NameOrder, syms: Vec<SymAt>, to: Dest) -> Built needs { std.os.Libc } fails { std.os.Errno } {
     let t = Btree.new(OBJECTS[which].index, to.run)
     let r = Rec.new()
     match which {
@@ -328,25 +351,20 @@ priv fn build(which: u64, m: Model, order: NameOrder, to: Dest) -> Built needs {
             r.int(i.to_i64() + 1)
             t.entry(to, r)?
         }
-        2 => {
-            let id: u64 = 0
-            for u in 0..m.units.len() {
-                for k in 0..m.units[u].syms.len() {
-                    let s = m.units[u].syms[k]
-                    r.clear()
-                    r.null()
-                    r.int(s.file.to_i64() + 1)
-                    r.text(m.names.text(s.name))
-                    r.text(s.kind.name())
-                    r.text(m.units[u].sig(s))
-                    r.int(s.start.to_i64())
-                    r.int(s.end.to_i64())
-                    r.int(if s.exported { 1 } else { 0 })
-                    r.real(m.ranks[id].to_f64())
-                    id += 1
-                    t.row(to, id, r)?
-                }
-            }
+        2 => for i in 0..syms.len() {
+            let a = syms[i]
+            let s = m.sym(a)
+            r.clear()
+            r.null()
+            r.int(s.file.to_i64() + 1)
+            r.text(m.names.text(s.name))
+            r.text(s.kind.name())
+            r.text(m.units[a.unit.to_u64()].sig(s))
+            r.int(s.start.to_i64())
+            r.int(s.end.to_i64())
+            r.int(if s.exported { 1 } else { 0 })
+            r.real(a.rank.to_f64())
+            t.row(to, i + 1, r)?
         }
         3 => {
             let id: u64 = 0
@@ -380,20 +398,14 @@ priv fn build(which: u64, m: Model, order: NameOrder, to: Dest) -> Built needs {
             }
         }
         7 => {
-            let keys: Vec<u64> = Vec.with_capacity(m.ranks.len())
-            for u in 0..m.units.len() {
-                for k in 0..m.units[u].syms.len() {
-                    let id = keys.len()
-                    // Ranks are positive, so their bits order like their values.
-                    keys.push((if m.units[u].syms[k].exported { 1u64 << 63 } else { 0u64 }) | (m.ranks[id].to_bits().to_u64() << 32) | id)
-                }
-            }
+            let keys: Vec<u64> = Vec.with_capacity(syms.len())
+            for i in 0..syms.len() { keys.push((if m.sym(syms[i]).exported { 1u64 << 63 } else { 0u64 }) | (syms[i].rank.to_bits().to_u64() << 32) | i) }
             std.slice.sort_u64(mut keys)
             for i in 0..keys.len() {
                 let k = keys[i]
                 r.clear()
                 r.int((k >> 63).to_i64())
-                r.real(m.ranks[k & 0xFFFF_FFFF].to_f64())
+                r.real(syms[k & 0xFFFF_FFFF].rank.to_f64())
                 r.int((k & 0xFFFF_FFFF).to_i64() + 1)
                 t.entry(to, r)?
             }
@@ -402,12 +414,12 @@ priv fn build(which: u64, m: Model, order: NameOrder, to: Dest) -> Built needs {
             // The four indexes on a name or a file of a symbol or an edge.
             let by_name = which == 5 || which == 8
             let keys: Vec<u32> = Vec.with_capacity(if which == 5 || which == 6 { m.sym_count() } else { m.edge_count() })
-            for u in 0..m.units.len() {
-                if which == 5 { for k in 0..m.units[u].syms.len() { keys.push(order.place[m.units[u].syms[k].name.to_u64()]) } }
-                else if which == 6 { for k in 0..m.units[u].syms.len() { keys.push(m.units[u].syms[k].file) } }
-                else if which == 8 { for k in 0..m.units[u].edges.len() { keys.push(order.place[m.units[u].edges[k].dst.to_u64()]) } }
+            if which == 5 { for a in syms { keys.push(order.place[m.sym(a).name.to_u64()]) } }
+            else if which == 6 { for a in syms { keys.push(m.sym(a).file) } }
+            else { for u in 0..m.units.len() {
+                if which == 8 { for k in 0..m.units[u].edges.len() { keys.push(order.place[m.units[u].edges[k].dst.to_u64()]) } }
                 else { for k in 0..m.units[u].edges.len() { keys.push(m.units[u].edges[k].file) } }
-            }
+            } }
             let items = bucket(keys, if by_name { m.names.len() } else { m.tree.files.len() })
             for j in 0..items.len() {
                 let i = items[j]
@@ -438,6 +450,7 @@ pub fn write_database(m: Model, path: str, workers: u64) needs { std.os.Libc, st
 
 priv fn write_trees(m: Model, to: Dest, workers: u64) needs { std.os.Libc, std.tasks.Tasks } fails { std.os.Errno } {
     let order = order_names(m.names)
+    let syms = order_symbols(m)
     let turn = std.sync.Atomic.new<u64>(0)
     let parts = std.tasks.run_workers<Vec<Built>>(std.num.min(workers, 10), { (_w: u64) -> Vec<Built> =>
         let out: Vec<Built> = []
@@ -445,7 +458,7 @@ priv fn write_trees(m: Model, to: Dest, workers: u64) needs { std.os.Libc, std.t
             let i = turn.fetch_add(1, .Relaxed)
             if i >= 10 { break }
             let which = BUILD_ORDER[i]
-            let r = try build(which, m, order, to)
+            let r = try build(which, m, order, syms, to)
             if r is .Ok(b) { out.push(b) } else if r is .Err(e) { out.push(Built { which, root: 0, spare: 0, spares: 0, err: .Some(e) }) }
         }
         out
