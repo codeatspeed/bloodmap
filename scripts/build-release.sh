@@ -15,6 +15,14 @@ root=$PWD
 export BLOOD_CC="$root/scripts/link-cc.sh" BLOOD_CPU=generic
 flags="--release --opt z"
 
+# Compiles musl-fast.c, or its test, for a target: musl_cc <arch> <sysroot> <source> <output> [flags]
+musl_cc() {
+  arch=$1 sysroot=$2 source=$3 output=$4
+  shift 4
+  clang --target="$arch-unknown-linux-musl" --sysroot="$sysroot" -isystem "$sysroot/usr/include/$arch-linux-musl" \
+    -O2 -fno-builtin -Wall -c "$root/scripts/$source" -o "$output" "$@"
+}
+
 for t in ${*:-linux-x64 linux-arm64 darwin-arm64 darwin-x64}; do
   # A source tree of its own, so targets can build at the same time.
   work=$(mktemp -d)
@@ -26,10 +34,17 @@ for t in ${*:-linux-x64 linux-arm64 darwin-arm64 darwin-x64}; do
   case $t in
     linux-x64)
       # x86 code is larger: without BLOODMAP_SMALL and folding it is 5.25 MB.
-      BLOODMAP_SMALL=1 BLOODMAP_LINK_FLAGS="-Wl,--icf=all" BLOOD_MUSL_SYSROOT=$MUSL_X64 \
+      musl_cc x86_64 "$MUSL_X64" musl-fast.c "$work/fast.o"
+      musl_cc x86_64 "$MUSL_X64" musl-fast.test.c "$work/test.o"
+      lib="$MUSL_X64/usr/lib/x86_64-linux-musl"
+      clang --target=x86_64-unknown-linux-musl --sysroot="$MUSL_X64" --gcc-toolchain=/usr -B"$lib/" -L"$lib" -fuse-ld=lld -static \
+        "$work/fast.o" "$work/test.o" -o "$work/test"
+      "$work/test"
+      BLOODMAP_SMALL=1 BLOODMAP_LINK_FLAGS="$work/fast.o -Wl,--icf=all" BLOOD_MUSL_SYSROOT=$MUSL_X64 \
         blood build $flags --lto full --target x86_64-unknown-linux-musl -o "$out" ;;
     linux-arm64)
-      BLOODMAP_LINK_FLAGS="-B$GCC_ARM64 -L$GCC_ARM64" BLOOD_MUSL_SYSROOT=$MUSL_ARM64 \
+      musl_cc aarch64 "$MUSL_ARM64" musl-fast.c "$work/fast.o"
+      BLOODMAP_LINK_FLAGS="$work/fast.o -B$GCC_ARM64 -L$GCC_ARM64" BLOOD_MUSL_SYSROOT=$MUSL_ARM64 \
         blood build $flags --lto full --target aarch64-unknown-linux-musl -o "$out" ;;
     darwin-arm64)
       BLOODMAP_LINK_FLAGS="-isysroot $MACOS_SDK" blood build $flags --lto full --target aarch64-apple-darwin -o "$out" ;;
