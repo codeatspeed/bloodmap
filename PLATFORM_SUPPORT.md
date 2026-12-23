@@ -13,11 +13,17 @@ Audited 2026-12-23 with Blood 0.0.20 on x86-64 Linux (6-core EPYC, glibc host, c
 
 ## Build flags
 
-- Every target: `blood build --release --target <triple>`, with `BLOOD_CPU=generic`. The default
+`scripts/build-release.sh` does all of this.
+
+- Every target: `blood build --release --opt z --lto full --target <triple>`, with `BLOOD_CPU=generic`. The default
   x86-64 baseline is `x86-64-v3` (AVX2), which would crash with SIGILL on older CPUs.
 - Linux uses musl so that one static binary covers glibc and Alpine. It needs
   `BLOOD_MUSL_SYSROOT=<sysroot>`; cross-building arm64 also needs aarch64 `libgcc`, passed through
   a `BLOOD_CC` wrapper around clang.
+- The Linux builds link `scripts/musl-fast.c`, which replaces musl's `malloc` and, on x86-64, its
+  memory copying. Without it, queries take about 1.5 times as long as with glibc.
+- `linux-x64` also outlines repeated code, folds identical functions and aligns functions to 16
+  bytes instead of 64, to stay under 5 MB. `darwin-x64` is compiled for size through its IR.
 - macOS from Linux needs `BLOOD_CC` wrapping clang with `-isysroot <sdk> -fuse-ld=lld`. Blood
   targets macOS 15.0 or later. Intel Macs are a cross-compile target only: there is no Blood
   toolchain that runs on them.
