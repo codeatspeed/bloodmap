@@ -1,26 +1,186 @@
+/// The command line: reads arguments, syncs the index, runs one command, prints its answer.
 namespace bloodmap
 
-priv fn lap(what: str, mut t0: u64) needs { std.os.Libc } { let t = std.perf.now_ns(); std.os.write_stderr("$what ${(t - t0) / 1000}us\n"); t0 = t }
+pub const VERSION: str = "0.1.0"
 
-pub fn main() needs {} fails { std.os.Errno } {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
-        let a = std.os.args()
-        let t0 = std.perf.now_ns()
-        let root = std.os.DirFd.open_dir(a[0])?
-        defer std.os.DirFd.close_quiet(move root)
-        let t = walk_tree(root, a[0], .None, 6)
-        lap("walk", mut t0)
-        let which: Vec<u32> = []
-        for i in 0..t.files.len() { which.push(i.to_u32()) }
-        let parts = parse_files(root, t, which, 6)
-        lap("parse", mut t0)
-        let m = join_units(move t, move parts)
-        lap("join", mut t0)
-        let ranks = rank_symbols(m)
-        m.ranks = move ranks
-        lap("rank", mut t0)
-        write_database(m, a[1], 6)?
-        lap("write", mut t0)
-        std.os.write_stderr("files ${m.tree.files.len()} syms ${m.sym_count()} edges ${m.edge_count()} names ${m.names.len()}\n")
+priv const HELP: str = r#"bloodmap: structural codebase index for AI agents. Syncs itself on every call; no daemon.
+
+  bloodmap map [--budget 4000] [--pkg <dir>]     ranked exported signatures, cut to a token budget
+  bloodmap sym <query> [--pkg <dir>] [--limit 20]  fuzzy symbol search: path:start-end | kind | signature
+  bloodmap read <file:symbol> | <symbol>         one symbol's source plus the file's imports
+  bloodmap refs <symbol> [--pkg <dir>] [--limit N] every caller, importer and mention
+  bloodmap diff-ctx [--staged] [--pkg <dir>]     symbols touched by the git diff, and their callers
+  bloodmap init --agent                          teach agents these commands in AGENTS.md or CLAUDE.md
+  bloodmap index [--force]                       sync only, and print what was done
+
+  --json          structured output, on every command
+  --root <dir>    repository root (default: found from the current directory)
+  --version, --help
+
+Exit status: 0 found, 1 nothing found, 2 error. Ignored: .gitignore, .bloodmapignore,
+hidden files, and node_modules, target, dist, build, vendor.
+"#
+
+priv struct Args { command: str, operands: Vec<str>, root: str, force: bool, agent: bool, opt: Options, limit_set: bool }
+
+priv fn number(flag: str, v: str) -> u64 fails { Fault } {
+    let n = std.num.parse_u64(v) ?? 0
+    if n == 0 || n > 1_000_000_000 { fail Fault.Usage("$flag needs a positive number, not '$v'") }
+    n
+}
+
+pub fn parse_args(argv: [str]) -> Args fails { Fault } {
+    let a = Args { command: "", operands: [], root: "", force: false, agent: false, limit_set: false, opt: Options { json: false, pkg: "", limit: 20, budget: 4000, staged: false } }
+    let i: u64 = 0
+    let plain = false
+    while i < argv.len() {
+        let arg = argv[i]
+        i += 1
+        if plain || !arg.starts_with("-") || arg == "-" {
+            if a.command.len() == 0 { a.command = arg.clone() } else { a.operands.push(arg.clone()) }
+            continue
+        }
+        if arg == "--" { plain = true; continue }
+        let eq = find_text(arg, "=")
+        let flag = match eq { .Some(k) => arg[0..k].clone(), .None => arg.clone() }
+        let takes_value = flag == "--budget" || flag == "--pkg" || flag == "--limit" || flag == "--root"
+        let value = ""
+        if takes_value {
+            value = match eq {
+                .Some(k) => arg[k + 1..arg.len()].clone()
+                .None => { if i == argv.len() { fail Fault.Usage("$flag needs a value") }; i += 1; argv[i - 1].clone() }
+            }
+        } else if eq is .Some(_) { fail Fault.Usage("$flag takes no value") }
+        match flag {
+            "--json" => a.opt.json = true
+            "--staged" | "--cached" => a.opt.staged = true
+            "--force" => a.force = true
+            "--agent" => a.agent = true
+            "--budget" => a.opt.budget = number(flag, value)?
+            "--limit" => { a.opt.limit = number(flag, value)?; a.limit_set = true }
+            "--pkg" => a.opt.pkg = clean_path(value)
+            "--root" => a.root = value
+            "--help" | "-h" => a.command = "help"
+            "--version" | "-V" => a.command = "version"
+            _ => fail Fault.Usage("unknown option $flag")
+        }
+        if a.command == "help" || a.command == "version" { return a }
+    }
+    a
+}
+
+priv fn Args.one(a: Args, what: str) -> str fails { Fault } {
+    if a.operands.len() != 1 { fail Fault.Usage("usage: bloodmap ${a.command} $what") }
+    a.operands[0].clone()
+}
+
+/// The absolute, `/`-separated form of `path`.
+priv fn absolute(path: str) -> str needs { std.sys.FsSys } fails { Fault } {
+    if path.starts_with("/") { return if path.len() > 1 && path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() } }
+    let cwd = try { std.sys.cwd()? } catch { std.sys.IoError { .. } => fail Fault.Usage("cannot find the current directory") }
+    let rel = clean_path(path)
+    if rel.len() == 0 { cwd } else { "$cwd/$rel" }
+}
+
+/// Runs `a` and returns the exit status.
+priv fn run(a: Args, mut o: Out) -> u8
+    needs { std.sys.Fs, std.sys.FsSys, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys } fails { Fault } {
+    match a.command {
+        "" | "help" => { o.b.push_str(HELP); return 0 }
+        "version" => { o.b.push_str("bloodmap $VERSION\n"); return 0 }
+        "map" | "sym" | "read" | "refs" | "diff-ctx" | "init" | "index" => ()
+        _ => fail Fault.Usage("unknown command '${a.command}'; see bloodmap --help")
+    }
+    let operand = match a.command {
+        "sym" => a.one("<query>")?
+        "read" => a.one("<file:symbol>")?
+        "refs" => a.one("<symbol>")?
+        _ => { if a.operands.len() > 0 { fail Fault.Usage("bloodmap ${a.command} takes no argument '${a.operands[0]}'") }; "" }
+    }
+    let root = if a.root.len() > 0 { absolute(a.root)? } else { find_root(absolute(".")?) }
+    if a.command == "init" {
+        if !a.agent { fail Fault.Usage("usage: bloodmap init --agent") }
+        let (name, changed) = try { cmd_init(root)? } catch { std.os.Errno { code, .. } => fail Fault.Os { what: "cannot update the agent instructions", code } }
+        if o.json { o.item(); o.str("file", name); o.key("changed"); o.b.push_str(if changed { "true" } else { "false" }); o.end(); o.b.push_byte('\n') }
+        else { o.b.push_str(if changed { "added bloodmap instructions to $name\n" } else { "$name already has them\n" }) }
+        return 0
+    }
+    let force = a.force && a.command == "index"
+    loop {
+        let ix = open_index(root, force)?
+        let mark = o.b.len()
+        let r = try answer(a, operand, mut ix, mut o)
+        ix.close()
+        if o.fault is .Some(f) { fail f.clone() }
+        match r {
+            .Ok(found) => return if found { 0 } else { 1 }
+            .Err(e) => {
+                // A damaged database is not the user's problem: rebuild it and answer again, once.
+                if !force { force = true; o.b.truncate(mark); o.first = true; continue }
+                fail Fault.Sql(e)
+            }
+        }
+    }
+}
+
+priv fn answer(a: Args, operand: str, mut ix: Index, mut o: Out) -> bool needs { std.sys.Fs, std.sys.Process, std.os.Libc } fails { bsqlite.Error } {
+    let refs_opt = a.opt.clone()
+    if !a.limit_set { refs_opt.limit = 0 }
+    match a.command {
+        "map" => cmd_map(mut ix, a.opt, mut o)?
+        "sym" => cmd_sym(mut ix, operand, a.opt, mut o)?
+        "read" => cmd_read(mut ix, operand, mut o)?
+        "refs" => cmd_refs(mut ix, operand, refs_opt, mut o)?
+        "diff-ctx" => cmd_diff_ctx(mut ix, a.opt, mut o)?
+        _ => {
+            let s = ix.stats
+            if o.json { o.item(); o.num("files", s.files.to_i64()); o.num("parsed", s.parsed.to_i64()); o.num("removed", s.removed.to_i64()); o.num("micros", s.micros.to_i64()); o.end(); o.b.push_byte('\n') }
+            else { o.b.push_str("${s.files} files, ${s.parsed} parsed, ${s.removed} removed, ${s.micros / 1000}.${(s.micros % 1000) / 100} ms\n") }
+            true
+        }
+    }
+}
+
+priv fn fault_text(f: Fault) -> str {
+    match f {
+        .Os { what, code } => "$what: ${std.os.Errno { code }.message()}"
+        .Sql(e) => "index error: ${bsqlite.error_text(e)}"
+        .Usage(m) => m.clone()
+    }
+}
+
+pub fn main() needs {} {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.FsSys, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        std.os.exit(start())
+    }
+}
+
+priv fn start() -> u8 needs { std.sys.Fs, std.sys.FsSys, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys } {
+    let args = try parse_args(std.os.args())
+    match args {
+        .Err(e) => { std.sys.Stdio.eprintln("bloodmap: ${fault_text(e)}"); 2 }
+        .Ok(a) => {
+            let o = Out.new(a.opt.json)
+            let r = try run(a, mut o)
+            match r {
+                .Err(e) => { std.sys.Stdio.eprintln("bloodmap: ${fault_text(e)}"); 2 }
+                .Ok(code) => {
+                    // A reader that stops early, such as `head`, is not an error.
+                    let _ = try std.sys.Stdio.write_out_or_broken_pipe(o.b.view_of())
+                    if code == 1 && !a.opt.json { std.sys.Stdio.eprintln(nothing_found(a)) }
+                    code
+                }
+            }
+        }
+    }
+}
+
+priv fn nothing_found(a: Args) -> str {
+    match a.command {
+        "read" => "bloodmap: no symbol '${a.operands[0]}'; try: bloodmap sym ${split_name(split_target(a.operands[0]).1).1}"
+        "sym" => "bloodmap: no symbol matches '${a.operands[0]}'"
+        "refs" => "bloodmap: no references to '${a.operands[0]}'"
+        "diff-ctx" => "bloodmap: no changes"
+        _ => "bloodmap: no exported symbols"
     }
 }

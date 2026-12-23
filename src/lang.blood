@@ -14,6 +14,18 @@ pub fn Lang.name(l: Lang) -> str {
     }
 }
 
+priv const LANGS: [Lang; 20] = [
+    .Text, .Ts, .Js, .Py, .Go, .Rust, .Blood, .C, .Cpp, .CSharp, .Java, .Markdown, .Sql, .Json, .Yaml, .Toml, .Shell, .Html, .Css, .Binary,
+]
+
+/// A number for the sidecar file, reversed by `lang_from_id`.
+pub fn Lang.id(l: Lang) -> u32 {
+    for i in 0..LANGS.len() { if LANGS[i] == l { return i.to_u32() } }
+    0
+}
+
+pub fn lang_from_id(id: u32) -> Lang { if id.to_u64() < LANGS.len() { LANGS[id.to_u64()] } else { .Text } }
+
 /// The reserved-word mask of a language the tokenizer scans, or 0 for one it does not.
 pub fn Lang.mask(l: Lang) -> u8 {
     match l {

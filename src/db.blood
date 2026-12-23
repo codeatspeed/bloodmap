@@ -1,0 +1,472 @@
+/// Keeps `.bloodmap/` in step with the source tree and opens it for queries.
+///
+/// `index.db` is the index. Beside it, `stat.bin` lists every file and directory with the time and
+/// size it was indexed at, so a sync that finds nothing changed never touches the database, and
+/// `names.bin` (with `names.new`) lists symbol names for fuzzy search. `stat.bin` is removed before
+/// the database changes and rewritten after, so a crash in between causes a rebuild, never a stale index.
+///
+/// `lock` is held shared by a query and exclusively by an update.
+namespace bloodmap
+
+pub const DIR: str = ".bloodmap"
+/// Bump whenever the schema or what the parser records changes.
+priv const FORMAT: u32 = 1
+priv const MAGIC: u32 = 0x504D_4C42
+
+pub enum Fault { Os { what: str, code: i32 }, Sql(bsqlite.Error), Usage(str) }
+
+pub struct SyncStats { files: u64, parsed: u64, removed: u64, rebuilt: bool, micros: u64 }
+
+/// An open index. The lock is held until `close`.
+pub linear struct Index { db: bsqlite.Database, lock: std.os.Fd, root: std.os.DirFd, path: str, stats: SyncStats }
+
+pub fn Index.close(move ix: Index) needs { std.sys.Fs, std.os.Libc } {
+    let Index { db, lock, root, .. } = move ix
+    bsqlite.Database.close(move db)
+    std.os.DirFd.close_quiet(move root)
+    std.os.close_quiet(move lock)
+}
+
+// ---- sidecars ----
+
+priv fn load_u64(d: [u8], at: u64) -> u64 { std.bytes.load_u32_le(d, at).to_u64() | (std.bytes.load_u32_le(d, at + 4).to_u64() << 32) }
+priv fn load_i64(d: [u8], at: u64) -> i64 { let x = load_u64(d, at); if x == std.u64.MAX { -1 } else { (x & 0x7FFF_FFFF_FFFF_FFFF).to_i64() } }
+
+priv const STAT_HEAD: u64 = 24
+
+/// `churn` counts the files updated in place since the last full build.
+priv fn save_stat(dir: str, t: Tree, churn: u32) needs { std.os.Libc } fails { std.os.Errno } {
+    let b = std.bytes.Bytes.with_capacity(STAT_HEAD + t.watch.len() * 16 + t.files.len() * 28 + t.paths.len())
+    for v in [MAGIC, FORMAT, churn, t.watch.len().to_u32(), t.files.len().to_u32(), t.paths.len().to_u32()] { b.push_u32_le(v) }
+    for i in 0..t.watch.len() {
+        let w = t.watch[i]
+        b.push_u32_le(w.off)
+        b.push_u32_le(w.len)
+        b.push_u64_le(if w.mtime < 0 { std.u64.MAX } else { w.mtime.to_u64() })
+    }
+    for i in 0..t.files.len() {
+        let f = t.files[i]
+        b.push_u32_le(f.off)
+        b.push_u32_le(f.len)
+        b.push_u64_le(if f.mtime < 0 { std.u64.MAX } else { f.mtime.to_u64() })
+        b.push_u64_le(f.size)
+        b.push_u32_le(f.lang.id())
+    }
+    b.push_bytes(t.paths.view_of())
+    replace_file("$dir/stat.bin", b.view_of())?
+}
+
+priv fn replace_file(path: str, d: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    let tmp = "$path.tmp"
+    let fd = std.os.open(tmp, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 0o644)?
+    let r = try std.os.write_all(fd, d)
+    std.os.close_quiet(move fd)
+    if r is .Err(e) { fail e }
+    std.os.rename(tmp, path)?
+}
+
+/// The tree as last indexed, or `None` when there is no usable record of one.
+priv fn load_stat(dir: str) -> Option<(Tree, u32)> needs { std.os.Libc } {
+    let b = std.bytes.Bytes.new()
+    let ok = try { std.os.read_file("$dir/stat.bin", mut b)?; true } catch { std.os.Errno { .. } => false }
+    let d = b.view_of()
+    if !ok || d.len() < STAT_HEAD || std.bytes.load_u32_le(d, 0) != MAGIC || std.bytes.load_u32_le(d, 4) != FORMAT { return .None }
+    let (churn, watches, files) = (std.bytes.load_u32_le(d, 8), std.bytes.load_u32_le(d, 12).to_u64(), std.bytes.load_u32_le(d, 16).to_u64())
+    let paths_len = std.bytes.load_u32_le(d, 20).to_u64()
+    let paths_at = STAT_HEAD + watches * 16 + files * 28
+    if d.len() != paths_at + paths_len { return .None }
+    let t = Tree { paths: std.bytes.Bytes.with_capacity(paths_len), files: Vec.with_capacity(files), watch: Vec.with_capacity(watches) }
+    let at = STAT_HEAD
+    for _ in 0..watches {
+        t.watch.push(WatchRec { off: std.bytes.load_u32_le(d, at), len: std.bytes.load_u32_le(d, at + 4), mtime: load_i64(d, at + 8) })
+        at += 16
+    }
+    for _ in 0..files {
+        t.files.push(FileRec {
+            off: std.bytes.load_u32_le(d, at), len: std.bytes.load_u32_le(d, at + 4), mtime: load_i64(d, at + 8), size: load_u64(d, at + 16),
+            lang: lang_from_id(std.bytes.load_u32_le(d, at + 24)),
+        })
+        at += 28
+    }
+    t.paths.push_bytes(d[paths_at..d.len()])
+    .Some((move t, churn))
+}
+
+/// One bit per letter or digit present, so a fuzzy search can reject most names without reading them.
+pub fn letter_mask(name: [u8]) -> u64 {
+    let m: u64 = 0
+    for i in 0..name.len() {
+        let c = name[i]
+        if c >= 'a' && c <= 'z' { m = m | (1u64 << (c - 'a').to_u32()) }
+        else if c >= 'A' && c <= 'Z' { m = m | (1u64 << (c - 'A').to_u32()) }
+        else if c >= '0' && c <= '9' { m = m | (1u64 << (c - '0' + 26).to_u32()) }
+    }
+    m
+}
+
+pub const NAME_REC: u64 = 16
+
+/// `names.bin`: a count, then per distinct symbol name its letter mask, text length and best rank,
+/// then the texts end to end.
+priv fn save_names(dir: str, m: Model) needs { std.os.Libc } fails { std.os.Errno } {
+    let best: Vec<f32> = Vec.filled(m.names.len(), -1.0f32)
+    let id: u64 = 0
+    for u in 0..m.units.len() { for k in 0..m.units[u].syms.len() {
+        let n = m.units[u].syms[k].name.to_u64()
+        if m.ranks[id] > best[n] { best[n] = m.ranks[id] }
+        id += 1
+    } }
+    let (recs, text) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let count: u32 = 0
+    for n in 0..best.len() {
+        if best[n] < 0.0 { continue }
+        push_name(mut recs, mut text, m.names.text(n.to_u32()), best[n])
+        count += 1
+    }
+    let b = std.bytes.Bytes.with_capacity(4 + recs.len() + text.len())
+    b.push_u32_le(count)
+    b.push_bytes(recs.view_of())
+    b.push_bytes(text.view_of())
+    replace_file("$dir/names.bin", b.view_of())?
+    std.os.unlink_quiet("$dir/names.new")
+}
+
+priv fn push_name(mut recs: std.bytes.Bytes, mut text: std.bytes.Bytes, name: [u8], rank: f32) {
+    recs.push_u64_le(letter_mask(name))
+    recs.push_u32_le(name.len().to_u32())
+    recs.push_u32_le(rank.to_bits())
+    text.push_bytes(name)
+}
+
+// ---- sync ----
+
+/// Finds the root of the repository around `start`: the nearest directory already indexed, else the
+/// nearest `.git`, else the outermost workspace manifest, else `start`.
+pub fn find_root(start: str) -> str needs { std.os.Libc } {
+    let workspace: Option<str> = .None
+    let dir = start.clone()
+    loop {
+        let at = if dir == "/" { "" } else { dir.clone() }
+        if exists("$at/$DIR/index.db") || exists("$at/.git") { return dir }
+        if exists("$at/pnpm-workspace.yaml") || exists("$at/go.work") || manifest_says("$at/package.json", "\"workspaces\"") || manifest_says("$at/Cargo.toml", "[workspace]") {
+            workspace = .Some(dir.clone())
+        }
+        match std.bytes.rfind_byte(at, '/') {
+            .Some(0) => dir = "/"
+            .Some(i) => dir = at[0..i].clone()
+            .None => return workspace ?? start.clone()
+        }
+    }
+}
+
+priv fn exists(path: str) -> bool needs { std.os.Libc } { try { let _ = std.os.stat_bytes(path)?; true } catch { std.os.Errno { .. } => false } }
+
+priv fn manifest_says(path: str, what: str) -> bool needs { std.os.Libc } {
+    let b = std.bytes.Bytes.new()
+    let ok = try { std.os.read_file(path, mut b)?; true } catch { std.os.Errno { .. } => false }
+    ok && std.text.from_utf8_lossy(b.view_of()).contains(what)
+}
+
+/// Worker count for syncing: more than eight only adds contention.
+priv fn sync_workers() -> u64 needs { std.os.Libc } { std.num.clamp(std.os.cpu_count(), 1, 8) }
+
+/// Brings the index at `root` up to date and opens it. `force` rebuilds it from nothing.
+pub fn open_index(root: str, force: bool) -> Index needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys } fails { Fault } {
+    let t0 = std.perf.now_ns()
+    let dir = "$root/$DIR"
+    if !exists(dir) {
+        try { std.os.mkdir(dir, 0o755)? } catch { std.os.Errno { code, .. } => if !exists(dir) { fail Fault.Os { what: "cannot create $dir", code } } }
+        // The index ignores itself, so it never shows up in `git status`.
+        try { std.os.unlink_quiet("$dir/.gitignore"); replace_file("$dir/.gitignore", "*\n")? } catch { std.os.Errno { .. } => () }
+    }
+    let lock = try { std.os.open("$dir/lock", std.os.O_RDWR | std.os.O_CREAT, 0o644)? } catch { std.os.Errno { code, .. } => fail Fault.Os { what: "cannot open $dir/lock", code } }
+    let fd = try { std.os.DirFd.open_dir(root)? } catch { std.os.Errno { code, .. } => { std.os.close_quiet(move lock); fail Fault.Os { what: "cannot open $root", code } } }
+    let opened = try sync_and_open(root, dir, fd, lock, force)
+    match move opened {
+        .Ok((db, stats)) => {
+            stats.micros = (std.perf.now_ns() - t0) / 1000
+            Index { db, lock, root: fd, path: root.clone(), stats }
+        }
+        .Err(e) => {
+            std.os.DirFd.close_quiet(move fd)
+            std.os.close_quiet(move lock)
+            fail e
+        }
+    }
+}
+
+/// What has to happen before the index matches the disk.
+priv enum Plan { Clean, Rebuild(Tree), Update { tree: Tree, dirty: Vec<u32>, added: bool, removed: Vec<str>, churn: u32 } }
+
+priv fn sync_and_open(root: str, dir: str, fd: std.os.DirFd, lock: std.os.Fd, force: bool) -> (bsqlite.Database, SyncStats)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys } fails { Fault } {
+    let stats = SyncStats { files: 0, parsed: 0, removed: 0, rebuilt: false, micros: 0 }
+    if !force {
+        take_lock(lock, .Shared)?
+        if plan_sync(root, dir, fd, mut stats) is .Clean {
+            let first = try open_database(dir)
+            match move first { .Ok(db) => return (db, stats), .Err(_) => () }
+        }
+    }
+    // Something changed. Another process may fix it while this one waits for the lock, so look again.
+    take_lock(lock, .Exclusive)?
+    let plan = if force { Plan.Rebuild(walk_root(root, fd)) } else { plan_sync(root, dir, fd, mut stats) }
+    match move plan {
+        .Clean => ()
+        .Rebuild(t) => rebuild(dir, fd, move t, mut stats)?
+        .Update { tree, dirty, added, removed, churn } => {
+            stats.parsed = dirty.len()
+            stats.removed = removed.len()
+            let done = try update(dir, fd, mut tree, dirty, added, removed, churn)
+            if done is .Err(_) {
+                // The transaction did not commit, or its record is gone. A rebuild needs neither.
+                rebuild(dir, fd, walk_root(root, fd), mut stats)?
+            }
+        }
+    }
+    let first = try open_database(dir)
+    match move first {
+        .Ok(db) => (db, stats)
+        .Err(_) => {
+            rebuild(dir, fd, walk_root(root, fd), mut stats)?
+            (open_database(dir)?, stats)
+        }
+    }
+}
+
+priv fn take_lock(lock: std.os.Fd, how: std.os.FlockMode) needs { std.os.Libc } fails { Fault } {
+    try { std.os.flock(lock, how)? } catch { std.os.Errno { code, .. } => fail Fault.Os { what: "cannot lock the index", code } }
+}
+
+priv fn open_database(dir: str) -> bsqlite.Database needs { std.sys.Fs } fails { Fault } {
+    let r = try bsqlite.Database.open_rw_trusted("$dir/index.db")
+    match move r { .Ok(db) => db, .Err(e) => fail Fault.Sql(e) }
+}
+
+priv fn walk_root(root: str, fd: std.os.DirFd) -> Tree needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys } {
+    let since = std.sys.Clock.wall().ns
+    let t = walk_tree(fd, root, walk.resolve_global_ignore_env(), sync_workers())
+    distrust_recent(mut t, since)
+    t
+}
+
+/// File systems stamp times from a clock that ticks every few milliseconds, so something changed
+/// just before the sync could change again without its time moving. Forgetting its time makes the
+/// next sync look at it once more.
+priv fn distrust_recent(mut t: Tree, since: i64) {
+    let limit = since - 10_000_000
+    for i in 0..t.watch.len() { if t.watch[i].mtime > limit { t.watch[i].mtime = -1 } }
+    for i in 0..t.files.len() { if t.files[i].mtime > limit { t.files[i].mtime = -1 } }
+}
+
+/// Rebuilding costs about 25 us a file plus 20 ms; updating in place about 1 ms per changed file.
+priv fn rebuild_is_cheaper(files: u64, dirty: u64) -> bool { dirty * 1000 > 20_000 + files * 25 }
+
+priv fn is_manifest(path: [u8]) -> bool {
+    let from = match std.bytes.rfind_byte(path, '/') { .Some(i) => i + 1, .None => 0 }
+    for i in 0..MANIFESTS.len() { if std.bytes.eq(path[from..path.len()], MANIFESTS[i]) { return true } }
+    false
+}
+
+priv fn plan_sync(root: str, dir: str, fd: std.os.DirFd, mut stats: SyncStats) -> Plan
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys } {
+    let saved = load_stat(dir)
+    if saved is .None { return .Rebuild(walk_root(root, fd)) }
+    let (old, churn) = saved ?? (Tree.new(), 0)
+    let since = std.sys.Clock.wall().ns
+    let ch = check_tree(fd, mut old, sync_workers())
+    stats.files = old.files.len()
+    if !ch.set_changed {
+        if ch.dirty.len() == 0 { return .Clean }
+        distrust_recent(mut old, since)
+        let after = churn + ch.dirty.len().to_u32()
+        if rebuild_is_cheaper(old.files.len(), ch.dirty.len()) || too_stale(old.files.len(), after) { return .Rebuild(walk_root(root, fd)) }
+        return .Update { tree: old, dirty: ch.dirty, added: false, removed: [], churn: after }
+    }
+    // `check_tree` stopped early, and may have updated some of `old`; the saved copy is intact.
+    let before = match load_stat(dir) { .Some((t, _)) => t, .None => Tree.new() }
+    let now = walk_root(root, fd)
+    stats.files = now.files.len()
+    let dirty: Vec<u32> = []
+    let removed: Vec<str> = []
+    let (added, manifests) = (false, false)
+    let (i, k): (u64, u64) = (0, 0)
+    while i < before.files.len() || k < now.files.len() {
+        let c: Ordering = if i == before.files.len() { .Greater } else if k == now.files.len() { .Less } else { std.bytes.cmp(before.path(i), now.path(k)) }
+        match c {
+            .Less => {
+                manifests = manifests || is_manifest(before.path(i))
+                removed.push(std.text.from_utf8_lossy(before.path(i)))
+                i += 1
+            }
+            .Greater => {
+                manifests = manifests || is_manifest(now.path(k))
+                added = true
+                dirty.push(k.to_u32())
+                k += 1
+            }
+            .Equal => {
+                let (a, b) = (before.files[i], now.files[k])
+                if a.mtime != b.mtime || a.size != b.size { dirty.push(k.to_u32()) } else { now.files[k].lang = a.lang }
+                i += 1
+                k += 1
+            }
+        }
+    }
+    let after = churn + dirty.len().to_u32() + removed.len().to_u32()
+    // A new or removed manifest can move other files to another package.
+    if manifests || rebuild_is_cheaper(now.files.len(), dirty.len() + removed.len()) || too_stale(now.files.len(), after) { return .Rebuild(now) }
+    .Update { tree: now, dirty, added, removed, churn: after }
+}
+
+/// Ranks are only recomputed by a full build, so force one once a tenth of the files have changed.
+priv fn too_stale(files: u64, churn: u32) -> bool { churn.to_u64() > std.num.max(50, files / 10) }
+
+priv fn rebuild(dir: str, fd: std.os.DirFd, move t: Tree, mut stats: SyncStats) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { Fault } {
+    let which: Vec<u32> = Vec.with_capacity(t.files.len())
+    for i in 0..t.files.len() { which.push(i.to_u32()) }
+    let parts = parse_files(fd, t, which, sync_workers())
+    let m = join_units(move t, move parts)
+    let ranks = rank_symbols(m)
+    m.ranks = move ranks
+    try {
+        std.os.unlink_quiet("$dir/stat.bin")
+        write_database(m, "$dir/index.db.tmp", sync_workers())?
+        // A log left by the old database must not be replayed into the new one.
+        std.os.unlink_quiet("$dir/index.db-wal")
+        std.os.unlink_quiet("$dir/index.db-shm")
+        std.os.rename("$dir/index.db.tmp", "$dir/index.db")?
+        save_names(dir, m)?
+        save_stat(dir, m.tree, 0)?
+    } catch { std.os.Errno { code, .. } => fail Fault.Os { what: "cannot write the index in $dir", code } }
+    stats.files = m.tree.files.len()
+    stats.parsed = stats.files
+    stats.rebuilt = true
+}
+
+/// Re-reads `dirty` and drops `removed`, in one transaction.
+priv fn update(dir: str, fd: std.os.DirFd, mut t: Tree, dirty: Vec<u32>, added: bool, removed: Vec<str>, churn: u32) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { Fault } {
+    let parts = parse_files(fd, t, dirty, sync_workers())
+    std.os.unlink_quiet("$dir/stat.bin")
+    let db = open_database(dir)?
+    let r = try write_update(mut db, mut t, parts, added, removed)
+    if r is .Err(_) { let _ = try db.exec("ROLLBACK") }
+    bsqlite.Database.close(move db)
+    match r {
+        .Err(e) => fail Fault.Sql(e)
+        .Ok(fresh) => try { append_file("$dir/names.new", fresh.view_of())?; save_stat(dir, t, churn)? } catch {
+            std.os.Errno { code, .. } => fail Fault.Os { what: "cannot write the index in $dir", code }
+        }
+    }
+}
+
+priv fn append_file(path: str, d: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    if d.len() == 0 { return }
+    let fd = std.os.open(path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_APPEND, 0o644)?
+    let r = try std.os.write_all(fd, d)
+    std.os.close_quiet(move fd)
+    if r is .Err(e) { fail e }
+}
+
+priv fn text_of(d: [u8]) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Text(std.slice.to_vec(d)) }
+
+pub fn first_int(r: bsqlite.RowSet) -> Option<i64> { if r.cell(0, 0) is .Some(v) { v.as_i64() } else { .None } }
+
+/// Returns the names to append to `names.new`.
+priv fn write_update(mut db: bsqlite.Database, mut t: Tree, parts: Vec<Parsed>, added: bool, removed: Vec<str>) -> std.bytes.Bytes needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("PRAGMA synchronous=NORMAL; BEGIN IMMEDIATE")?
+    for path in removed {
+        let r = db.query_params("SELECT id FROM files WHERE path = ?1", [bsqlite.OwnedVal.text(path)])?
+        if first_int(r) is .Some(id) {
+            forget(mut db, id)?
+            let _ = db.exec_params("DELETE FROM files WHERE id = ?1", [.Int(id)])?
+        }
+    }
+    let (roots, root_of): (Vec<str>, Vec<u32>) = if added { package_roots(t) } else { ([], []) }
+    let ids: Map<u32, i64> = Map.new()
+    let ranks: Map<str, f64> = Map.new()
+    for part in parts { for s in part.stats {
+        let i = s.file.to_u64()
+        if s.binary { t.files[i].lang = .Binary }
+        let f = t.files[i]
+        let found = db.query_params("SELECT id FROM files WHERE path = ?1", [text_of(t.path(i))])?
+        let (mtime, size, lang, tokens, lines): (bsqlite.OwnedVal, bsqlite.OwnedVal, bsqlite.OwnedVal, bsqlite.OwnedVal, bsqlite.OwnedVal) = (
+            .Int(f.mtime), .Int(f.size.to_i64()), bsqlite.OwnedVal.text(f.lang.name()), .Int(tokens_of(f.size).to_i64()), .Int(s.lines.to_i64()),
+        )
+        if first_int(found) is .Some(id) {
+            let old = db.query_params("SELECT name, rank_score FROM symbols WHERE file_id = ?1", [.Int(id)])?
+            for k in 0..old.len() {
+                if old.cell(k, 0) is .Some(n) && old.cell(k, 1) is .Some(r) { ranks.insert((n.as_str() ?? "").clone(), r.as_f64() ?? 0.0) }
+            }
+            forget(mut db, id)?
+            let _ = db.exec_params("UPDATE files SET mtime_ns = ?1, size = ?2, lang = ?3, token_count = ?4, line_count = ?5 WHERE id = ?6", [mtime, size, lang, tokens, lines, .Int(id)])?
+            ids.insert(s.file, id)
+        } else {
+            let pkg = if added { roots[root_of[i].to_u64()].clone() } else { "." }
+            let _ = db.exec_params("INSERT INTO files(path, mtime_ns, size, lang, token_count, pkg_root, line_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", [text_of(t.path(i)), mtime, size, lang, tokens, bsqlite.OwnedVal.text(pkg), lines])?
+            ids.insert(s.file, db.last_insert_rowid())
+        }
+    } }
+    let (recs, st) = (std.bytes.Bytes.new(), db.prepare("INSERT INTO symbols(file_id, name, kind, signature, start_line, end_line, exported, rank_score) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?)
+    let r1 = try insert_symbols(mut st, mut db, parts, ids, ranks, mut recs)
+    finish_statement(move st, mut db)
+    if r1 is .Err(e) { fail e }
+    let se = db.prepare("INSERT INTO edges(src_file_id, src_sym, dst_name, edge_kind, line) VALUES (?1, ?2, ?3, ?4, ?5)")?
+    let r2 = try insert_edges(mut se, mut db, parts, ids)
+    finish_statement(move se, mut db)
+    if r2 is .Err(e) { fail e }
+    let _ = db.exec("COMMIT")?
+    recs
+}
+
+/// Deletes a file's symbols and edges.
+priv fn forget(mut db: bsqlite.Database, id: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("DELETE FROM symbols WHERE file_id = ?1", [.Int(id)])?
+    let _ = db.exec_params("DELETE FROM edges WHERE src_file_id = ?1", [.Int(id)])?
+}
+
+/// A symbol new to its file starts at the rank of one nobody uses.
+priv const NEW_RANK: f64 = 0.0015
+
+priv fn insert_symbols(mut st: bsqlite.Statement, mut db: bsqlite.Database, parts: Vec<Parsed>, ids: Map<u32, i64>, ranks: Map<str, f64>, mut recs: std.bytes.Bytes) needs { std.sys.Fs } fails { bsqlite.Error } {
+    for part in parts { for s in part.unit.syms {
+        let name = part.unit.names.text(s.name)
+        let known = ranks.lookup_bytes(name)
+        let rank = known ?? NEW_RANK
+        if known is .None {
+            let text = std.bytes.Bytes.new()
+            push_name(mut recs, mut text, name, rank.to_f32())
+            recs.push_bytes(text.view_of())
+        }
+        st.bind(1, .Int(ids.lookup(s.file) ?? 0))?
+        st.bind(2, text_of(name))?
+        st.bind(3, bsqlite.OwnedVal.text(s.kind.name()))?
+        st.bind(4, text_of(part.unit.sig(s)))?
+        st.bind(5, .Int(s.start.to_i64()))?
+        st.bind(6, .Int(s.end.to_i64()))?
+        st.bind(7, .Int(if s.exported { 1 } else { 0 }))?
+        st.bind(8, .Real(rank))?
+        let _ = st.step(mut db)?
+        st.reset(mut db)?
+    } }
+}
+
+priv fn insert_edges(mut st: bsqlite.Statement, mut db: bsqlite.Database, parts: Vec<Parsed>, ids: Map<u32, i64>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    for part in parts { for e in part.unit.edges {
+        st.bind(1, .Int(ids.lookup(e.file) ?? 0))?
+        st.bind(2, if e.src == NONE { bsqlite.OwnedVal.Null } else { text_of(part.unit.names.text(part.unit.syms[e.src.to_u64()].name)) })?
+        st.bind(3, text_of(part.unit.names.text(e.dst)))?
+        st.bind(4, bsqlite.OwnedVal.text(e.kind.name()))?
+        st.bind(5, .Int(e.line.to_i64()))?
+        let _ = st.step(mut db)?
+        st.reset(mut db)?
+    } }
+}
+
+pub fn finish_statement(move st: bsqlite.Statement, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    if move bsqlite.Statement.finish(move st, mut db) is .WrongOwner(o) {
+        loop (cur: bsqlite.Statement = move o) {
+            match move bsqlite.Statement.release_closed(move cur) { .None => break, .Some(still) => continue(move still) }
+        }
+    }
+}

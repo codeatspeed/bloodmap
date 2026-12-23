@@ -1,0 +1,501 @@
+/// The commands. Each appends its answer to an `Out`; plain text is meant to cost an agent as few
+/// tokens as it can, and `--json` prints the same facts as one compact JSON value.
+namespace bloodmap
+
+pub struct Options { json: bool, pkg: str, limit: u64, budget: u64, staged: bool }
+
+/// `fault` is set when a command cannot answer for a reason other than the database.
+pub struct Out { b: std.bytes.Bytes, json: bool, first: bool, fault: Option<Fault> }
+
+pub fn Out.new(json: bool) -> Out { Out { b: std.bytes.Bytes.new(), json, first: true, fault: .None } }
+
+/// Where `what` first occurs in `s`.
+pub fn find_text(s: str, what: str) -> Option<u64> { try { .Some(s.find(what)?) } catch { NotFound { .. } => .None } }
+
+/// Appends `s` as a JSON string. Bytes that are not UTF-8 become U+FFFD.
+pub fn json_string(mut b: std.bytes.Bytes, s: str) {
+    b.push_byte('"')
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '"' || c == '\\' { b.push_byte('\\'); b.push_byte(c) }
+        else if c == '\n' { b.push_str("\\n") }
+        else if c == '\t' { b.push_str("\\t") }
+        else if c < 32 { b.push_str("\\u00"); b.push_hex(c.to_u64(), 2, .Lower) }
+        else { b.push_byte(c) }
+    }
+    b.push_byte('"')
+}
+
+/// Starts a list element, and `key: value` pairs inside one.
+pub fn Out.item(mut o: Out) { if !o.first { o.b.push_byte(',') }; o.b.push_byte('{'); o.first = true }
+pub fn Out.end(mut o: Out) { o.b.push_byte('}'); o.first = false }
+pub fn Out.key(mut o: Out, k: str) { if !o.first { o.b.push_byte(',') }; o.first = false; json_string(mut o.b, k); o.b.push_byte(':') }
+pub fn Out.str(mut o: Out, k: str, v: str) { o.key(k); json_string(mut o.b, v) }
+pub fn Out.num(mut o: Out, k: str, v: i64) { o.key(k); o.b.push_i64(v) }
+pub fn Out.open(mut o: Out, k: str) { o.key(k); o.b.push_byte('['); o.first = true }
+pub fn Out.close(mut o: Out) { o.b.push_byte(']'); o.first = false }
+
+// ---- rows ----
+
+/// One symbol as the commands see it.
+pub struct Row { path: str, file_id: i64, name: str, kind: str, sig: str, start: i64, end: i64 }
+
+priv const COLUMNS: str = "f.path, s.file_id, s.name, s.kind, s.signature, s.start_line, s.end_line"
+
+priv fn text_at(r: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match r.cell(row, col) { .Some(v) => match v { .Text(t) => std.text.from_utf8_lossy(t.view_of()), _ => "" }, .None => "" }
+}
+priv fn int_at(r: bsqlite.RowSet, row: u64, col: u64) -> i64 { match r.cell(row, col) { .Some(v) => v.as_i64() ?? 0, .None => 0 } }
+
+priv fn rows_of(r: bsqlite.RowSet) -> Vec<Row> {
+    let out: Vec<Row> = Vec.with_capacity(r.len())
+    for i in 0..r.len() {
+        out.push(Row { path: text_at(r, i, 0), file_id: int_at(r, i, 1), name: text_at(r, i, 2), kind: text_at(r, i, 3), sig: text_at(r, i, 4), start: int_at(r, i, 5), end: int_at(r, i, 6) })
+    }
+    out
+}
+
+priv fn symbols_named(mut db: bsqlite.Database, name: str) -> Vec<Row> needs { std.sys.Fs } fails { bsqlite.Error } {
+    rows_of(db.query_params("SELECT $COLUMNS FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.name = ?1 ORDER BY s.rank_score DESC", [bsqlite.OwnedVal.text(name)])?)
+}
+
+/// Whether `path` is `pkg` or under it. An empty `pkg` holds everything.
+pub fn in_pkg(path: str, pkg: str) -> bool {
+    pkg.len() == 0 || (path.starts_with(pkg) && (path.len() == pkg.len() || path.byte(pkg.len()) == '/'))
+}
+
+/// `a/b/` and `./a/b` as they appear in the index.
+pub fn clean_path(p: str) -> str {
+    let (from, to): (u64, u64) = (0, p.len())
+    while from + 1 < to && p.byte(from) == '.' && p.byte(from + 1) == '/' { from += 2 }
+    while to > from && p.byte(to - 1) == '/' { to -= 1 }
+    if to - from == 1 && p.byte(from) == '.' { "" } else { p[from..to].clone() }
+}
+
+/// Splits `Outer.name` or `Outer::name` into the qualifier and the name.
+pub fn split_name(q: str) -> (str, str) {
+    match std.bytes.rfind_byte(q, '.') {
+        .Some(i) => if i > 0 && i + 1 < q.len() { return (q[0..i].clone(), q[i + 1..q.len()].clone()) }
+        .None => ()
+    }
+    match std.bytes.rfind_byte(q, ':') {
+        .Some(i) => if i > 1 && q.byte(i - 1) == ':' && i + 1 < q.len() { return (q[0..i - 1].clone(), q[i + 1..q.len()].clone()) }
+        .None => ()
+    }
+    ("", q.clone())
+}
+
+/// Whether `word` occurs in `text` with no identifier character on either side.
+pub fn has_word(text: str, word: str) -> bool {
+    if word.len() == 0 || word.len() > text.len() { return word.len() == 0 }
+    for i in 0..text.len() - word.len() + 1 {
+        if std.bytes.eq(text[i..i + word.len()], word) && (i == 0 || !ident_byte(text.byte(i - 1))) && (i + word.len() == text.len() || !ident_byte(text.byte(i + word.len()))) { return true }
+    }
+    false
+}
+priv fn ident_byte(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' || c >= 128 }
+
+/// Whether `r` belongs to `outer`: its signature names it, or a symbol of that name encloses it.
+priv fn belongs_to(mut db: bsqlite.Database, r: Row, outer: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    if outer.len() == 0 { return true }
+    let (_, last) = split_name(outer)
+    let before = match find_text(r.sig, r.name) { .Some(i) => r.sig[0..i].clone(), .None => "" }
+    if has_word(before, last) { return true }
+    let around = db.query_params("SELECT 1 FROM symbols WHERE name = ?1 AND file_id = ?2 AND start_line <= ?3 AND end_line >= ?4 LIMIT 1", [bsqlite.OwnedVal.text(last), .Int(r.file_id), .Int(r.start), .Int(r.end)])?
+    around.len() > 0
+}
+
+/// The symbols called exactly `query`, qualified or not, most depended-upon first.
+priv fn resolve(mut db: bsqlite.Database, query: str) -> Vec<Row> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let (outer, name) = split_name(query)
+    let out: Vec<Row> = []
+    for r in symbols_named(mut db, name)? { if belongs_to(mut db, r, outer)? { out.push(r.clone()) } }
+    out
+}
+
+pub fn Out.symbol(mut o: Out, r: Row) {
+    if o.json {
+        o.item()
+        o.str("path", r.path); o.num("start", r.start); o.num("end", r.end); o.str("name", r.name); o.str("kind", r.kind); o.str("signature", r.sig)
+        o.end()
+    } else { o.b.push_str("${r.path}:${r.start}-${r.end} | ${r.kind} | ${r.sig}\n") }
+}
+
+// ---- sym ----
+
+/// Symbols matching `query`, best first.
+pub fn cmd_sym(mut ix: Index, query: str, opt: Options, mut o: Out) -> bool needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error } {
+    let (outer, name) = split_name(query)
+    if o.json { o.b.push_byte('[') }
+    let found: u64 = 0
+    // With a filter, many matching names may lie outside it.
+    let names = search_names(ix.path, name, if opt.pkg.len() > 0 || outer.len() > 0 { 400 } else { opt.limit })
+    for n in names {
+        if found >= opt.limit { break }
+        for r in symbols_named(mut ix.db, n)? {
+            if found >= opt.limit { break }
+            if !in_pkg(r.path, opt.pkg) || !belongs_to(mut ix.db, r, outer)? { continue }
+            o.symbol(r)
+            found += 1
+        }
+    }
+    if o.json { o.b.push_str("]\n") }
+    found > 0
+}
+
+// ---- map ----
+
+priv struct Group { path: str, picks: Vec<Row> }
+
+/// The most depended-upon exported signatures, grouped by file, in at most `budget` tokens.
+pub fn cmd_map(mut ix: Index, opt: Options, mut o: Out) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    // A signature line costs at least five tokens or so.
+    let want = std.num.clamp(opt.budget / 5, 20, 20_000)
+    let rows = if opt.pkg.len() > 0 {
+        // Paths under `pkg/` sort between `pkg/` and `pkg0`.
+        rows_of(ix.db.query_params("SELECT $COLUMNS FROM files f JOIN symbols s ON s.file_id = f.id WHERE f.path >= ?1 AND f.path < ?2 AND s.exported = 1 ORDER BY s.rank_score DESC LIMIT $want",
+            [bsqlite.OwnedVal.text("${opt.pkg}/"), bsqlite.OwnedVal.text("${opt.pkg}0")])?)
+    } else {
+        rows_of(ix.db.query("SELECT $COLUMNS FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.exported = 1 ORDER BY s.rank_score DESC LIMIT $want")?)
+    }
+    let groups: Vec<Group> = []
+    let at: Map<str, u64> = Map.new()
+    let bytes = opt.budget * 4
+    let used: u64 = if o.json { 3 } else { 0 }
+    let misses: u32 = 0
+    for r in rows {
+        if r.kind == "heading" || r.kind == "impl" || r.kind == "module" { continue }
+        let known = at.lookup(r.path)
+        let cost = if o.json { json_len(r.sig) + 1 } else { r.sig.len() + 2 }
+        if known is .None { cost += if o.json { json_len(r.path) + 26 } else { r.path.len() + 1 } }
+        if used + cost > bytes {
+            // A shorter one further down may still fit.
+            misses += 1
+            if misses > 20 { break }
+            continue
+        }
+        used += cost
+        match known {
+            .Some(g) => groups[g].picks.push(r.clone())
+            .None => { at.insert(r.path.clone(), groups.len()); groups.push(Group { path: r.path.clone(), picks: [r.clone()] }) }
+        }
+    }
+    if o.json { o.b.push_byte('[') }
+    for g in 0..groups.len() {
+        groups[g].picks.sort_by({ (a: Row, b: Row) -> Ordering => a.start.cmp(b.start) })
+        if o.json { o.item(); o.str("path", groups[g].path); o.open("symbols") } else { o.b.push_str("${groups[g].path}\n") }
+        for r in groups[g].picks {
+            if o.json { if !o.first { o.b.push_byte(',') }; o.first = false; json_string(mut o.b, r.sig) } else { o.b.push_str(" ${r.sig}\n") }
+        }
+        if o.json { o.close(); o.end() }
+    }
+    if o.json { o.b.push_str("]\n") }
+    groups.len() > 0
+}
+
+priv fn json_len(s: str) -> u64 { let b = std.bytes.Bytes.new(); json_string(mut b, s); b.len() }
+
+// ---- read ----
+
+/// Splits `path/to/file.ts:Name` into the file and the symbol. `Outer::name` has no file.
+pub fn split_target(t: str) -> (str, str) {
+    for i in 1..t.len() {
+        if t.byte(i) != ':' { continue }
+        if i + 1 < t.len() && t.byte(i + 1) == ':' { break }
+        if t.byte(i - 1) == ':' { break }
+        return (clean_path(t[0..i]), t[i + 1..t.len()].clone())
+    }
+    ("", t.clone())
+}
+
+priv fn path_matches(path: str, want: str) -> bool {
+    path == want || (path.len() > want.len() && path.ends_with(want) && path.byte(path.len() - want.len() - 1) == '/')
+}
+
+/// The import header and exact lines of one symbol. Prints the candidates instead when `target`
+/// could mean symbols in several files.
+pub fn cmd_read(mut ix: Index, target: str, mut o: Out) -> bool needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error } {
+    let (file, sym) = split_target(target)
+    let all = resolve(mut ix.db, sym)?
+    let rows: Vec<Row> = []
+    let exact = false
+    for r in all { if r.path == file { exact = true } }
+    for r in all { if file.len() == 0 || (if exact { r.path == file } else { path_matches(r.path, file) }) { rows.push(r.clone()) } }
+    if rows.len() == 0 { return false }
+    for r in rows {
+        if r.path != rows[0].path {
+            let list = std.bytes.Bytes.new()
+            for k in 0..std.num.min(rows.len(), 20) { list.push_str("\n${rows[k].path}:$sym | ${rows[k].kind} | ${rows[k].sig}") }
+            if rows.len() > 20 { list.push_str("\n... ${rows.len() - 20} more") }
+            o.fault = .Some(Fault.Usage("'$sym' is defined in several places; pick one:${std.text.from_utf8_lossy(list.view_of())}"))
+            return false
+        }
+    }
+    rows.sort_by({ (a: Row, b: Row) -> Ordering => a.start.cmp(b.start) })
+    let path = rows[0].path.clone()
+    let src = std.bytes.Bytes.new()
+    try { std.os.read_file("${ix.path}/$path", mut src)? } catch { std.os.Errno { code, .. } => { o.fault = .Some(Fault.Os { what: "cannot read $path", code }); return false } }
+    let lines = line_starts(src.view_of())
+    let header = import_lines(src.view_of(), lines, lang_of(path), rows[0].start.to_u64())
+    if o.json {
+        o.item()
+        o.str("path", path)
+        let imports = std.bytes.Bytes.new()
+        for l in header { push_lines(mut imports, src.view_of(), lines, l, l) }
+        o.str("imports", std.text.from_utf8_lossy(imports.view_of()))
+        o.open("symbols")
+    } else {
+        for l in header { push_lines(mut o.b, src.view_of(), lines, l, l) }
+    }
+    let shown: i64 = 0
+    for r in rows {
+        // A match inside one already printed, such as an overload, adds nothing.
+        if r.end <= shown { continue }
+        shown = r.end
+        let from = attached_start(src.view_of(), lines, r.start.to_u64())
+        if o.json {
+            let code = std.bytes.Bytes.new()
+            push_lines(mut code, src.view_of(), lines, from, r.end.to_u64())
+            o.item()
+            o.str("name", r.name); o.str("kind", r.kind); o.num("start", from.to_i64()); o.num("end", r.end); o.str("code", std.text.from_utf8_lossy(code.view_of()))
+            o.end()
+        } else {
+            o.b.push_str("--- $path:$from-${r.end}\n")
+            push_lines(mut o.b, src.view_of(), lines, from, r.end.to_u64())
+        }
+    }
+    if o.json { o.close(); o.end(); o.b.push_byte('\n') }
+    true
+}
+
+/// The byte offset of each line, then the length. Line `n` is `starts[n - 1]..starts[n]`.
+priv fn line_starts(d: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    for i in 0..d.len() { if d[i] == '\n' && i + 1 < d.len() { out.push(i + 1) } }
+    out.push(d.len())
+    out
+}
+
+priv fn line_at(d: [u8], starts: Vec<u64>, n: u64) -> [u8] from { d } {
+    if n == 0 || n >= starts.len() { return d[0..0] }
+    let to = starts[n]
+    while to > starts[n - 1] && (d[to - 1] == '\n' || d[to - 1] == '\r') { to -= 1 }
+    d[starts[n - 1]..to]
+}
+
+priv fn push_lines(mut b: std.bytes.Bytes, d: [u8], starts: Vec<u64>, from: u64, to: u64) {
+    for n in from..to + 1 { if n < starts.len() { b.push_bytes(line_at(d, starts, n)); b.push_byte('\n') } }
+}
+
+priv fn starts(line: [u8], with: str) -> bool { line.len() >= with.len() && std.bytes.eq(line[0..with.len()], with) }
+
+/// `start` moved up over the decorators or attributes directly above it.
+priv fn attached_start(d: [u8], lines: Vec<u64>, start: u64) -> u64 {
+    let n = start
+    while n > 1 {
+        let l = std.bytes.trim_ascii(line_at(d, lines, n - 1))
+        if !(starts(l, "@") || starts(l, "#[")) { break }
+        n -= 1
+    }
+    n
+}
+
+/// The line numbers of a file's import, package and namespace statements above line `before`.
+pub fn import_lines(d: [u8], lines: Vec<u64>, lang: Lang, before: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let n: u64 = 1
+    while n < before && n < lines.len() {
+        let l = line_at(d, lines, n)
+        let opens = match lang {
+            .Ts | .Js => starts(l, "import ") || starts(l, "import{") || starts(l, "import\"") || starts(l, "import'") || (starts(l, "const ") && has_word(std.text.from_utf8_lossy(l), "require"))
+            .Py => starts(l, "import ") || starts(l, "from ")
+            .Go => starts(l, "import ") || starts(l, "package ")
+            .Rust => starts(l, "use ") || starts(l, "pub use ") || starts(l, "extern crate ")
+            .Blood => starts(l, "namespace ") || starts(l, "use ") || starts(l, "import ")
+            .Java => starts(l, "import ") || starts(l, "package ")
+            .CSharp => starts(l, "using ") || starts(l, "namespace ")
+            .C | .Cpp => starts(l, "#include") || starts(l, "using ")
+            _ => false
+        }
+        if !opens { n += 1; continue }
+        // A statement runs on while a bracket it opened is still open.
+        let depth: i32 = 0
+        loop {
+            out.push(n)
+            for c in line_at(d, lines, n) {
+                if c == '(' || c == '{' { depth += 1 } else if c == ')' || c == '}' { depth -= 1 }
+            }
+            n += 1
+            if depth <= 0 || n >= before || n >= lines.len() { break }
+        }
+    }
+    out
+}
+
+// ---- refs ----
+
+priv struct Use { path: str, line: i64, kind: str, src: str }
+
+priv fn uses_of(mut db: bsqlite.Database, name: str) -> Vec<Use> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT f.path, e.line, e.edge_kind, e.src_sym FROM edges e JOIN files f ON f.id = e.src_file_id WHERE e.dst_name = ?1", [bsqlite.OwnedVal.text(name)])?
+    let out: Vec<Use> = Vec.with_capacity(r.len())
+    for i in 0..r.len() { out.push(Use { path: text_at(r, i, 0), line: int_at(r, i, 1), kind: text_at(r, i, 2), src: text_at(r, i, 3) }) }
+    out.sort_by({ (a: Use, b: Use) -> Ordering => let c = std.bytes.cmp(a.path, b.path); if c != .Equal { c } else { a.line.cmp(b.line) } })
+    out
+}
+
+/// Every line that imports, calls or mentions `query`.
+pub fn cmd_refs(mut ix: Index, query: str, opt: Options, mut o: Out) -> bool needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error } {
+    let (_, name) = split_name(query)
+    if o.json { o.b.push_byte('[') }
+    let (open, src): (str, std.bytes.Bytes) = ("", std.bytes.Bytes.new())
+    let lines: Vec<u64> = []
+    let (shown, more): (u64, u64) = (0, 0)
+    for u in uses_of(mut ix.db, name)? {
+        if !in_pkg(u.path, opt.pkg) { continue }
+        if opt.limit > 0 && shown == opt.limit { more += 1; continue }
+        if u.path != open {
+            open = u.path.clone()
+            src.clear()
+            try { std.os.read_file("${ix.path}/$open", mut src)? } catch { std.os.Errno { .. } => () }
+            lines = line_starts(src.view_of())
+        }
+        let code = std.bytes.trim_ascii(line_at(src.view_of(), lines, u.line.to_u64()))
+        let text = std.text.from_utf8_lossy(code[0..std.num.min(code.len(), 200)])
+        shown += 1
+        if o.json {
+            o.item()
+            o.str("path", u.path); o.num("line", u.line); o.str("kind", u.kind); o.str("in", u.src); o.str("context", text)
+            o.end()
+        } else { o.b.push_str("${u.path}:${u.line} | $text\n") }
+    }
+    if o.json { o.b.push_str("]\n") } else if more > 0 { o.b.push_str("... $more more\n") }
+    shown > 0
+}
+
+// ---- diff-ctx ----
+
+/// Lines `start..start + count` of the new version of `path`. A pure deletion has a `count` of 0.
+pub struct Hunk { path: str, start: i64, count: i64 }
+
+/// Reads the changed ranges out of `git diff -U0`.
+pub fn parse_diff(diff: str) -> Vec<Hunk> {
+    let out: Vec<Hunk> = []
+    let path = ""
+    let header = false
+    for line in diff.split("\n") {
+        if line.starts_with("diff --git ") { header = true; path = "" }
+        else if header && line.starts_with("+++ ") {
+            let p = line[4..line.len()].trim()
+            path = if p.starts_with("b/") { p[2..p.len()].clone() } else { "" }
+        } else if line.starts_with("@@ ") {
+            header = false
+            match find_text(line, " +") {
+                .Some(i) => if path.len() > 0 {
+                    let rest = line[i + 2..line.len()]
+                    let to = rest.find(" ") ?? rest.len()
+                    let span = rest[0..to]
+                    let comma = span.find(",") ?? span.len()
+                    let start = (std.num.parse_u64(span[0..comma]) ?? 0).to_i64()
+                    let count = if comma < span.len() { (std.num.parse_u64(span[comma + 1..span.len()]) ?? 1).to_i64() } else { 1 }
+                    out.push(Hunk { path: path.clone(), start, count })
+                }
+                .None => ()
+            }
+        }
+    }
+    out
+}
+
+priv fn git_diff(root: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let c = std.sys.command("git")
+    for a in ["-C", root.clone(), "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", "--relative", "--src-prefix=a/", "--dst-prefix=b/"] { std.sys.arg(mut c, a.clone()) }
+    for a in args { std.sys.arg(mut c, a.clone()) }
+    try { .Some(std.sys.Process.run(c)?.stdout) } catch { std.sys.IoError { .. } => .None, std.sys.Nonzero { .. } => .None }
+}
+
+priv const MAX_CALLERS: u64 = 20
+
+/// The symbols a git diff touches, each with the places that use it.
+pub fn cmd_diff_ctx(mut ix: Index, opt: Options, mut o: Out) -> bool needs { std.sys.Fs, std.sys.Process } fails { bsqlite.Error } {
+    let diff = git_diff(ix.path, if opt.staged { ["--cached"] } else { ["HEAD"] })
+    // Before the first commit there is no HEAD to compare with.
+    if diff is .None { diff = git_diff(ix.path, []) }
+    if diff is .None { o.fault = .Some(Fault.Usage("git diff failed; is this a git repository?")); return false }
+    let touched: Vec<Row> = []
+    let loose: Vec<str> = []
+    let path = ""
+    let rows: Vec<Row> = []
+    for h in parse_diff(diff ?? "") {
+        if !in_pkg(h.path, opt.pkg) { continue }
+        if h.path != path {
+            path = h.path.clone()
+            rows = rows_of(ix.db.query_params("SELECT $COLUMNS FROM files f JOIN symbols s ON s.file_id = f.id WHERE f.path = ?1 ORDER BY s.start_line", [bsqlite.OwnedVal.text(path)])?)
+        }
+        let to = if h.count == 0 { h.start } else { h.start + h.count - 1 }
+        let any = false
+        for r in rows {
+            if r.start > to || r.end < h.start { continue }
+            // Only the innermost symbol around a change counts, not the class or module around that.
+            let outer = false
+            for q in rows { if q.start <= h.start && q.end >= to && (q.start > r.start || q.end < r.end) && q.start >= r.start && q.end <= r.end { outer = true } }
+            if outer { continue }
+            any = true
+            let dup = false
+            for t in touched { if t.path == r.path && t.start == r.start && t.name == r.name { dup = true } }
+            if !dup { touched.push(r.clone()) }
+        }
+        if !any && !loose.contains(h.path) { loose.push(h.path.clone()) }
+    }
+    if o.json { o.item(); o.open("symbols") }
+    for r in touched {
+        let uses = uses_of(mut ix.db, r.name)?
+        if o.json { o.item(); o.str("path", r.path); o.num("start", r.start); o.num("end", r.end); o.str("name", r.name); o.str("kind", r.kind); o.str("signature", r.sig); o.open("callers") }
+        else { o.symbol(r) }
+        let (shown, more): (u64, u64) = (0, 0)
+        let last = ("", "")
+        for u in uses {
+            if u.kind == "import" || (u.path == r.path && u.line >= r.start && u.line <= r.end) { continue }
+            // One line per calling symbol.
+            if u.path == last.0 && u.src == last.1 { continue }
+            last = (u.path.clone(), u.src.clone())
+            if shown == MAX_CALLERS { more += 1; continue }
+            shown += 1
+            if o.json { o.item(); o.str("path", u.path); o.num("line", u.line); o.str("in", u.src); o.end() }
+            else { o.b.push_str("  < ${u.path}:${u.line}${if u.src.len() > 0 { " ${u.src}" } else { "" }}\n") }
+        }
+        if o.json { o.close(); o.end() } else if more > 0 { o.b.push_str("  < ... $more more\n") }
+    }
+    if o.json { o.close(); o.open("other_files"); for p in loose { if !o.first { o.b.push_byte(',') }; o.first = false; json_string(mut o.b, p) }; o.close(); o.end(); o.b.push_byte('\n') }
+    else { for p in loose { o.b.push_str("$p | changed outside any symbol\n") } }
+    touched.len() + loose.len() > 0
+}
+
+// ---- init ----
+
+pub const AGENT_BLOCK: str = r#"## Code navigation: use `bloodmap` before grep, cat or find
+`bloodmap` indexes every symbol in this repository and syncs itself on each call.
+- `bloodmap map --budget 2000`: ranked overview of the codebase. Start here.
+- `bloodmap map --pkg <dir>`: the same for one package.
+- `bloodmap sym <query>`: fuzzy-find a definition; prints `path:start-end | kind | signature`.
+- `bloodmap read <file:symbol>`: that symbol's source and the file's imports, nothing else.
+- `bloodmap refs <symbol>`: every caller, importer and mention. Run it before changing a signature.
+- `bloodmap diff-ctx`: symbols touched by the current diff, and who calls them.
+Add `--json` for structured output. Read a whole file only when these are not enough.
+Fall back to grep for strings, comments and config, which are not symbols.
+"#
+
+/// Adds the agent instructions to `AGENTS.md` or `CLAUDE.md`, once. Returns the file's name, and
+/// whether it changed.
+pub fn cmd_init(root: str) -> (str, bool) needs { std.os.Libc } fails { std.os.Errno } {
+    let name = if !exists("$root/AGENTS.md") && exists("$root/CLAUDE.md") { "CLAUDE.md" } else { "AGENTS.md" }
+    let b = std.bytes.Bytes.new()
+    if exists("$root/$name") { std.os.read_file("$root/$name", mut b)? }
+    let old = std.text.from_utf8_lossy(b.view_of())
+    if old.contains("## Code navigation: use `bloodmap`") { return (name, false) }
+    let add = std.bytes.Bytes.new()
+    if old.len() > 0 { add.push_str(if old.ends_with("\n") { "\n" } else { "\n\n" }) }
+    add.push_str(AGENT_BLOCK)
+    append_file("$root/$name", add.view_of())?
+    (name, true)
+}

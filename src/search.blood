@@ -1,0 +1,91 @@
+/// Finds symbol names that match a query, best first, from the name lists beside the database.
+namespace bloodmap
+
+/// How a name matched, worst first.
+priv const FUZZY: u32 = 0
+priv const INSIDE: u32 = 1
+priv const PREFIX: u32 = 2
+priv const SAME_LETTERS: u32 = 3
+priv const EXACT: u32 = 4
+
+@derive(Copy)
+priv struct Hit { class: u32, score: i64, rank: f32, at: u64, len: u64 }
+
+priv fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+/// Where lowercase `needle` first occurs in `hay`, ignoring ASCII case.
+priv fn find_folded(hay: [u8], needle: [u8]) -> Option<u64> {
+    if needle.len() > hay.len() { return .None }
+    for i in 0..hay.len() - needle.len() + 1 {
+        let k: u64 = 0
+        while k < needle.len() && lower(hay[i + k]) == needle[k] { k += 1 }
+        if k == needle.len() { return .Some(i) }
+    }
+    .None
+}
+
+priv struct Search { query: str, folded: std.bytes.Bytes, mask: u64, m: fuzzy.Matcher, hits: Vec<Hit> }
+
+priv fn Search.consider(mut s: Search, d: [u8], mask: u64, rank: f32, at: u64, len: u64) {
+    if (mask & s.mask) != s.mask || len < s.folded.len() { return }
+    let name = d[at..at + len]
+    let folded = s.folded.view_of()
+    match find_folded(name, folded) {
+        .Some(i) => {
+            let class = if i > 0 { INSIDE } else if len > folded.len() { PREFIX } else if std.bytes.eq(name, s.query) { EXACT } else { SAME_LETTERS }
+            s.hits.push(Hit { class, score: 0, rank, at, len })
+        }
+        .None => if s.m.score_only(folded, name) is .Some(score) { s.hits.push(Hit { class: FUZZY, score, rank, at, len }) }
+    }
+}
+
+/// Up to `limit` distinct names matching `query`: exact, then prefix, then substring, then fuzzy;
+/// within each, the most depended-upon first.
+pub fn search_names(root: str, query: str, limit: u64) -> Vec<str> needs { std.os.Libc } {
+    let folded = std.bytes.Bytes.new()
+    for i in 0..query.len() { if query.byte(i) != ' ' { folded.push_byte(lower(query.byte(i))) } }
+    if folded.len() == 0 { return [] }
+    let mask = letter_mask(folded.view_of())
+    let s = Search { query: query.clone(), folded, mask, m: fuzzy.Matcher.new(fuzzy.CaseMode.Insensitive), hits: [] }
+    let b = std.bytes.Bytes.new()
+    let ok = try { std.os.read_file("$root/$DIR/names.bin", mut b)?; true } catch { std.os.Errno { .. } => false }
+    let main_len = b.len()
+    let more = try { std.os.read_file("$root/$DIR/names.new", mut b)?; true } catch { std.os.Errno { .. } => false }
+    let d = b.view_of()
+    if ok && main_len >= 4 {
+        let count = std.bytes.load_u32_le(d, 0).to_u64()
+        let at = 4 + count * NAME_REC
+        for i in 0..count {
+            let r = 4 + i * NAME_REC
+            let len = std.bytes.load_u32_le(d, r + 8).to_u64()
+            s.consider(d, load_u64(d, r), std.f32.from_bits(std.bytes.load_u32_le(d, r + 12)), at, len)
+            at += len
+        }
+    }
+    if more {
+        let r = main_len
+        while r + NAME_REC <= d.len() {
+            let len = std.bytes.load_u32_le(d, r + 8).to_u64()
+            if r + NAME_REC + len > d.len() { break }
+            s.consider(d, load_u64(d, r), std.f32.from_bits(std.bytes.load_u32_le(d, r + 12)), r + NAME_REC, len)
+            r += NAME_REC + len
+        }
+    }
+    s.hits.sort_by({ (a: Hit, b: Hit) -> Ordering =>
+        if a.class != b.class { b.class.cmp(a.class) }
+        else if a.score != b.score { b.score.cmp(a.score) }
+        else if a.rank != b.rank { if a.rank > b.rank { .Less } else { .Greater } }
+        else { std.bytes.cmp(d[a.at..a.at + a.len], d[b.at..b.at + b.len]) }
+    })
+    let out: Vec<str> = []
+    let seen: Map<str, bool> = Map.new()
+    for h in s.hits {
+        if out.len() == limit { break }
+        let name = d[h.at..h.at + h.len]
+        if seen.contains_bytes(name) { continue }
+        let text = std.text.from_utf8_lossy(name)
+        seen.insert(text.clone(), true)
+        out.push(move text)
+    }
+    out
+}
