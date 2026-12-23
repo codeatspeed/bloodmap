@@ -7,3 +7,8 @@
 *.o
 *.obj
 /bloodmap
+.bloodmap/
+.b2-link-*/
+/npm/*/bin/bloodmap
+/dist/
+/bench/work/

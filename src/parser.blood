@@ -1,0 +1,1054 @@
+/// Turns a file's tokens into symbols and edges. Tier-1 languages (TypeScript/JavaScript, Python,
+/// Go, Rust, Blood) and the C family get real scopes; Markdown and SQL get line-based headings.
+///
+/// It recognizes declarations, not grammar: anything it doesn't understand is scanned for
+/// references and passed over, so no input can make it fail.
+namespace bloodmap
+
+/// Files above this size are listed but not scanned: they are generated or data.
+pub const MAX_SCAN_BYTES: u64 = 2_097_152
+priv const MAX_SIG: u64 = 220
+priv const MAX_DEPTH: u32 = 24
+
+@derive(Copy, Eq, std.Show)
+pub enum Kind { Function, Method, Class, Struct, Interface, Type, Enum, Trait, Impl, Const, Module, Macro, Heading, Table }
+
+/// The text stored in `symbols.kind`.
+pub fn Kind.name(k: Kind) -> str {
+    match k {
+        .Function => "function", .Method => "method", .Class => "class", .Struct => "struct"
+        .Interface => "interface", .Type => "type", .Enum => "enum", .Trait => "trait", .Impl => "impl"
+        .Const => "const", .Module => "module", .Macro => "macro", .Heading => "heading", .Table => "table"
+    }
+}
+
+@derive(Copy, Eq, std.Show)
+pub enum EdgeKind { Import, Call, Ref }
+
+/// The text stored in `edges.edge_kind`.
+pub fn EdgeKind.name(k: EdgeKind) -> str { match k { .Import => "import", .Call => "call", .Ref => "ref" } }
+
+/// `name` is an id in `Unit.names`; the signature is a range of `Unit.sigs`; lines are 1-based.
+@derive(Copy)
+pub struct Sym { file: u32, name: u32, sig_off: u32, sig_len: u16, kind: Kind, exported: bool, start: u32, end: u32 }
+
+/// `src` indexes `Unit.syms`, or is `NONE` at file level.
+@derive(Copy)
+pub struct Edge { file: u32, src: u32, dst: u32, line: u32, kind: EdgeKind }
+
+/// Everything one worker extracted, across all the files it scanned.
+pub struct Unit { names: Names, syms: Vec<Sym>, edges: Vec<Edge>, sigs: std.bytes.Bytes }
+
+pub fn Unit.new() -> Unit { Unit { names: Names.new(), syms: [], edges: [], sigs: std.bytes.Bytes.new() } }
+
+// Per-file facts about a name, used to decide which bare identifiers are worth a `ref` edge.
+priv const F_IMPORTED: u32 = 1
+priv const F_TOP: u32 = 2
+priv const F_LOCAL: u32 = 4
+
+@derive(Copy)
+priv struct Cand { src: u32, name: u32, line: u32 }
+
+@derive(Copy, Eq)
+priv enum Scope { Top, Class, Impl, Trait }
+
+/// What the parser is inside: the enclosing symbol and what may be declared there.
+@derive(Copy)
+priv struct Ctx { sym: u32, scope: Scope, exported: bool }
+
+@derive(Copy)
+priv struct PyDef { col: u32, sym: u32, class: bool }
+
+/// One worker's parser; `parse` appends to `unit`.
+pub struct Parser {
+    pub unit: Unit
+    priv lx: Lexer
+    priv mask: u8
+    priv file: u32
+    priv edge_floor: u64
+    priv cands: Vec<Cand>
+    /// `epoch << 3 | F_*` by name id; a stale epoch means no flags.
+    priv flags: Vec<u32>
+    priv epoch: u32
+    priv py: Vec<PyDef>
+    /// `unit.syms.len()` just after a bodiless declaration, so its next overload can join it.
+    priv open_overload: u64
+}
+
+pub fn Parser.new() -> Parser {
+    Parser { unit: Unit.new(), lx: Lexer.new(), mask: 0, file: 0, edge_floor: 0, cands: [], flags: [], epoch: 0, py: [], open_overload: 0 }
+}
+
+/// Scans one file and returns its line count.
+pub fn Parser.parse(mut p: Parser, d: [u8], lang: Lang, file: u32) -> u32 {
+    p.file = file
+    match lang {
+        .Markdown => return p.markdown(d)
+        .Sql => return p.sql(d)
+        _ => ()
+    }
+    p.mask = lang.mask()
+    if p.mask == 0 { return line_count(d) }
+    p.edge_floor = p.unit.edges.len()
+    p.cands.clear()
+    p.epoch += 1
+    let lines = p.lx.run(d, p.mask, mut p.unit.names)
+    if p.flags.len() < p.unit.names.len() {
+        while p.flags.len() < p.unit.names.len() { p.flags.push(0) }
+    }
+    if p.mask == M_PY { p.python(d) } else { p.items(d, 0, p.lx.toks.len(), Ctx { sym: NONE, scope: .Top, exported: true }, 0) }
+    p.keep_refs()
+    lines
+}
+
+pub fn line_count(d: [u8]) -> u32 {
+    let n = std.bytes.count_byte(d, 10).to_u32()
+    if d.len() > 0 && d[d.len() - 1] != '\n' { n + 1 } else { n }
+}
+
+// ---- tokens ----
+
+@inline
+priv fn Parser.tok(p: Parser, i: u64) -> Tok {
+    if i < p.lx.toks.len() { p.lx.toks[i] } else { Tok { kind: 0, nl: true, id: NONE, start: 0, end: 0, line: 0 } }
+}
+
+@inline
+priv fn Parser.kind(p: Parser, i: u64) -> u8 { if i < p.lx.toks.len() { p.lx.toks[i].kind } else { 0 } }
+
+/// Whether token `i` is the word `id`.
+@inline
+priv fn Parser.is_word(p: Parser, i: u64, id: u32) -> bool {
+    i < p.lx.toks.len() && p.lx.toks[i].kind == T_IDENT && p.lx.toks[i].id == id
+}
+
+priv fn Parser.is_ident(p: Parser, i: u64) -> bool { p.kind(i) == T_IDENT }
+
+/// Whether token `i` is an identifier the language doesn't reserve.
+priv fn Parser.is_name(p: Parser, i: u64) -> bool { p.kind(i) == T_IDENT && !p.reserved(p.lx.toks[i].id) }
+
+priv fn Parser.reserved(p: Parser, id: u32) -> bool { id < KEYWORD_COUNT && (KEYWORDS[id.to_u64()].mask & p.mask) != 0 }
+
+/// The index of the bracket closing the one at `i`, or `i` itself when it isn't a matched opener.
+priv fn Parser.group_end(p: Parser, i: u64) -> u64 {
+    let t = p.tok(i)
+    if (t.kind == '(' || t.kind == '[' || t.kind == '{') && t.id != NONE { t.id.to_u64() } else { i }
+}
+
+/// The last line token `i` touches.
+priv fn Parser.end_line(p: Parser, i: u64) -> u32 {
+    let t = p.tok(i)
+    if t.kind == T_STR { t.line + t.id } else { t.line }
+}
+
+/// Past `<...>` at `i`, or `i` when there is no balanced run within reach.
+priv fn Parser.skip_angles(p: Parser, i: u64, to: u64) -> u64 {
+    if p.kind(i) != '<' { return i }
+    let depth: u32 = 0
+    let k = i
+    while k < to && k < i + 400 {
+        match p.kind(k) {
+            '<' => depth += 1
+            '>' => { depth -= 1; if depth == 0 { return k + 1 } }
+            ';' => return i
+            '(' | '[' | '{' => k = p.group_end(k)
+            _ => ()
+        }
+        k += 1
+    }
+    i
+}
+
+/// Whether the newline before token `i` does not end the statement holding token `i - 1`.
+priv fn Parser.continues(p: Parser, i: u64) -> bool {
+    let t = p.tok(i)
+    match t.kind {
+        '{' | '.' | ',' | ')' | ']' | '}' | '?' | ':' | '|' | '&' | '=' | '*' | '<' | '>' => return true
+        k if k == T_ARROW || k == T_THIN || k == T_PATH || k == T_OP => return true
+        k if k == T_IDENT => if t.id == K_EXTENDS || t.id == K_IMPLEMENTS || t.id == K_WHERE || t.id == K_NEEDS
+            || t.id == K_FAILS || t.id == K_ENSURES || t.id == K_REQUIRES || t.id == K_FROM || t.id == K_AS { return true }
+        _ => ()
+    }
+    match p.kind(i - 1) {
+        ',' | '=' | '|' | '&' | ':' | '<' | '.' | '?' => true
+        k => k == T_ARROW || k == T_THIN || k == T_PATH || k == T_OP
+    }
+}
+
+/// Whether a line break can end a statement in this language.
+priv fn Parser.newline_ends(p: Parser) -> bool { p.mask == M_TS || p.mask == M_GO || p.mask == M_BL }
+
+/// One past the last token of the statement that starts at `from`.
+priv fn Parser.stmt_end(p: Parser, from: u64, to: u64) -> u64 {
+    let k = from
+    while k < to {
+        let t = p.lx.toks[k]
+        if t.kind == ';' { return k + 1 }
+        if t.kind == '}' && t.id == NONE { return k }
+        if k > from && t.nl && p.newline_ends() && !p.continues(k) { return k }
+        k = p.group_end(k) + 1
+    }
+    to
+}
+
+/// Whether the `{` at `k` belongs to a type or an effect row rather than opening a body.
+priv fn Parser.brace_in_header(p: Parser, k: u64) -> bool {
+    if k == 0 { return false }
+    let q = p.tok(k - 1)
+    if p.mask == M_TS {
+        return match q.kind {
+            ':' | '|' | '&' | '<' | ',' | '=' => true
+            x => x == T_IDENT && q.id == K_EXTENDS
+        }
+    }
+    if p.mask == M_BL {
+        return q.kind == T_IDENT && (q.id == K_NEEDS || q.id == K_FAILS || q.id == K_ENSURES || q.id == K_FROM)
+    }
+    if p.mask == M_GO { return q.kind == T_IDENT && (q.id == K_INTERFACE || q.id == K_STRUCT) }
+    false
+}
+
+/// Where a declaration's header stops: its body's `{` (`has_body`), or one past its last token.
+@derive(Copy)
+priv struct Head { at: u64, has_body: bool }
+
+priv fn Parser.find_body(p: Parser, from: u64, to: u64) -> Head {
+    let k = from
+    while k < to {
+        let t = p.lx.toks[k]
+        if t.kind == ';' { return Head { at: k + 1, has_body: false } }
+        if t.kind == '}' { return Head { at: k, has_body: false } }
+        if t.kind == '{' && !p.brace_in_header(k) { return Head { at: k, has_body: t.id != NONE } }
+        if k > from && t.nl && p.newline_ends() && !p.continues(k) { return Head { at: k, has_body: false } }
+        k = p.group_end(k) + 1
+    }
+    Head { at: to, has_body: false }
+}
+
+// ---- output ----
+
+/// Appends `d[from..to]` to the signatures with every run of whitespace collapsed to one space.
+priv fn Parser.push_sig(mut p: Parser, d: [u8], from: u64, to: u64) -> (u32, u16) {
+    let off = p.unit.sigs.len()
+    let space = false
+    let i = from
+    while i < to && p.unit.sigs.len() - off < MAX_SIG {
+        let c = d[i]
+        if c == ' ' || c == '\n' || c == '\t' || c == '\r' { space = true }
+        else {
+            if space && p.unit.sigs.len() > off { p.unit.sigs.push_byte(' ') }
+            space = false
+            p.unit.sigs.push_byte(c)
+        }
+        i += 1
+    }
+    // Never cut inside a UTF-8 sequence.
+    if i < to && d[i] >= 128 && d[i] < 192 {
+        while p.unit.sigs.len() > off && p.unit.sigs.byte(p.unit.sigs.len() - 1) >= 128 {
+            let last = p.unit.sigs.byte(p.unit.sigs.len() - 1)
+            p.unit.sigs.truncate(p.unit.sigs.len() - 1)
+            if last >= 192 { break }
+        }
+    }
+    (off.to_u32(), (p.unit.sigs.len() - off).to_u16())
+}
+
+/// Records a symbol whose signature is the source from token `sig` to byte `sig_to`.
+priv fn Parser.add(mut p: Parser, d: [u8], name: u32, kind: Kind, exported: bool, sig: u64, sig_to: u64, start: u32, end: u32) -> u32 {
+    let from = p.tok(sig).start.to_u64()
+    let (sig_off, sig_len) = p.push_sig(d, from, std.num.max(from, sig_to))
+    p.unit.syms.push(Sym { file: p.file, name, sig_off, sig_len, kind, exported, start, end })
+    p.mark(name, F_TOP)
+    p.unit.syms.len().to_u32() - 1
+}
+
+priv fn Parser.mark(mut p: Parser, name: u32, flag: u32) {
+    let at = name.to_u64()
+    let old = p.flags[at]
+    p.flags[at] = if old >> 3 == p.epoch { old | flag } else { (p.epoch << 3) | flag }
+}
+
+priv fn Parser.has(p: Parser, name: u32, flag: u32) -> bool {
+    let f = p.flags[name.to_u64()]
+    f >> 3 == p.epoch && (f & flag) != 0
+}
+
+/// Records an edge, once per name and line.
+priv fn Parser.edge(mut p: Parser, src: u32, dst: u32, line: u32, kind: EdgeKind) {
+    let k = p.unit.edges.len()
+    while k > p.edge_floor {
+        k -= 1
+        let e = p.unit.edges[k]
+        if e.line != line { break }
+        if e.dst == dst { return }
+    }
+    p.unit.edges.push(Edge { file: p.file, src, dst, line, kind })
+}
+
+priv fn Parser.import(mut p: Parser, name: u32, line: u32) {
+    p.mark(name, F_IMPORTED)
+    p.edge(NONE, name, line, .Import)
+}
+
+/// Turns the file's candidate references into edges, now that its imports, top-level names and
+/// local variables are all known.
+priv fn Parser.keep_refs(mut p: Parser) {
+    for i in 0..p.cands.len() {
+        let c = p.cands[i]
+        let keep = p.has(c.name, F_IMPORTED | F_TOP) || (!p.has(c.name, F_LOCAL) && distinctive(p.unit.names.text(c.name)))
+        if keep { p.edge(c.src, c.name, c.line, .Ref) }
+    }
+}
+
+/// Whether a bare name is specific enough to be a reference: `Capitalized`, `camelCase` or `snake_case`.
+priv fn distinctive(t: [u8]) -> bool {
+    if t.len() < 2 { return false }
+    if t[0] >= 'A' && t[0] <= 'Z' { return true }
+    if t.len() < 4 { return false }
+    for i in 1..t.len() - 1 {
+        if t[i] == '_' || (t[i] >= 'A' && t[i] <= 'Z') { return true }
+    }
+    false
+}
+
+// ---- references ----
+
+/// Reads token `i` inside `src` as a call, a candidate reference or a local declaration.
+priv fn Parser.reference(mut p: Parser, i: u64, src: u32) {
+    let t = p.lx.toks[i]
+    if t.kind != T_IDENT { return }
+    if p.reserved(t.id) {
+        if t.id == K_LET || t.id == K_CONST || t.id == K_VAR || t.id == K_MUT || t.id == K_FOR {
+            if p.is_name(i + 1) { p.mark(p.lx.toks[i + 1].id, F_LOCAL) }
+        }
+        return
+    }
+    let next = p.kind(i + 1)
+    let prev: u8 = if i > 0 { p.kind(i - 1) } else { 0 }
+    let call = match next {
+        '(' => true
+        '!' => p.mask == M_RS && (p.kind(i + 2) == '(' || p.kind(i + 2) == '[' || p.kind(i + 2) == '{')
+        '<' => p.mask != M_PY && p.lx.toks[i + 1].start == t.end && {
+            let e = p.skip_angles(i + 1, std.num.min(p.lx.toks.len(), i + 60))
+            e > i + 1 && p.kind(e) == '('
+        }
+        k => k == T_PATH && p.mask == M_RS && p.kind(i + 2) == '<'
+    }
+    if call { p.edge(src, t.id, t.line, .Call); return }
+    // A decorator refers to its function whatever that is called.
+    if prev == '@' { p.edge(src, t.id, t.line, .Ref); return }
+    if next == T_WALRUS { p.mark(t.id, F_LOCAL); return }
+    if next == ':' && p.mask != M_C && prev != '?' {
+        // A parameter, an object key or a struct field.
+        if prev == '(' || prev == ',' || prev == '{' || t.nl { p.mark(t.id, F_LOCAL); return }
+    }
+    if next == '=' && (t.nl || prev == '(' || prev == ',') && p.mask != M_TS { p.mark(t.id, F_LOCAL); return }
+    let first = p.unit.names.bytes.byte(p.unit.names.ents[t.id.to_u64()].off.to_u64())
+    if prev == '.' && !(first >= 'A' && first <= 'Z') { return }
+    p.cands.push(Cand { src, name: t.id, line: t.line })
+}
+
+priv fn Parser.references(mut p: Parser, from: u64, to: u64, src: u32) {
+    for i in from..to { p.reference(i, src) }
+}
+
+// ---- brace languages ----
+
+/// Reads the declarations in tokens `from..to`.
+priv fn Parser.items(mut p: Parser, d: [u8], from: u64, to: u64, cx: Ctx, depth: u32) {
+    let i = from
+    while i < to {
+        let t = p.lx.toks[i]
+        let prev: u8 = if i > from { p.kind(i - 1) } else { ';' }
+        let starts = t.nl || prev == ';' || prev == '}' || prev == '{' || (prev == ',' && cx.scope == .Class)
+        if starts && depth < MAX_DEPTH && (t.kind == T_IDENT || t.kind == '#' || t.kind == '@' || t.kind == '*') {
+            let next = match p.mask {
+                M_TS => p.item_ts(d, i, to, cx, depth)
+                M_GO => p.item_go(d, i, to, cx)
+                M_RS => p.item_rust(d, i, to, cx, depth)
+                M_BL => p.item_blood(d, i, to, cx, depth)
+                _ => p.item_c(d, i, to, cx, depth)
+            }
+            if next > i { i = next; continue }
+        }
+        // A bracketed group at this level is code, not declarations.
+        let e = p.group_end(i)
+        p.references(i, std.num.min(e + 1, to), cx.sym)
+        i = e + 1
+    }
+}
+
+/// Adds a symbol whose header is scanned from `scan`, then reads its body: as declarations when
+/// `inner` names a scope, else as references. Returns the index after it.
+priv fn Parser.with_body(
+    mut p: Parser, d: [u8], first: u64, name: u32, name_at: u64, kind: Kind, exported: bool, sig: u64, scan: u64, to: u64,
+    inner: Option<Scope>, depth: u32,
+) -> u64 {
+    let head = p.find_body(scan, to)
+    let start = p.tok(first).line
+    let last = if head.at > 0 { head.at - 1 } else { 0 }
+    if !head.has_body {
+        let sym = p.add_overload(d, name, kind, exported, sig, p.sig_stop(last), start, p.end_line(last))
+        p.open_overload = p.unit.syms.len()
+        p.references(name_at + 1, head.at, sym)
+        return std.num.max(head.at, first + 1)
+    }
+    let close = p.group_end(head.at)
+    let sym = p.add_overload(d, name, kind, exported, sig, p.tok(last).end.to_u64(), start, p.tok(close).line)
+    p.references(name_at + 1, head.at, sym)
+    if inner is .Some(scope) { p.items(d, head.at + 1, close, Ctx { sym, scope, exported }, depth + 1) }
+    else { p.references(head.at + 1, close, sym) }
+    close + 1
+}
+
+/// `add`, except that a TypeScript overload joins the bodiless declaration right before it and
+/// keeps that one's first line and signature.
+priv fn Parser.add_overload(mut p: Parser, d: [u8], name: u32, kind: Kind, exported: bool, sig: u64, sig_to: u64, start: u32, end: u32) -> u32 {
+    let n = p.unit.syms.len()
+    if p.mask == M_TS && n > 0 && p.open_overload == n {
+        let last = p.unit.syms[n - 1]
+        if last.file == p.file && last.name == name && last.kind == kind {
+            p.unit.syms[n - 1].end = end
+            return n.to_u32() - 1
+        }
+    }
+    p.add(d, name, kind, exported, sig, sig_to, start, end)
+}
+
+/// The end of a signature that finishes with token `last`, without its semicolon.
+priv fn Parser.sig_stop(p: Parser, last: u64) -> u64 {
+    let t = p.tok(last)
+    if t.kind == ';' && last > 0 { p.tok(last - 1).end.to_u64() } else { t.end.to_u64() }
+}
+
+/// A named value: `const x = ...`. The signature keeps short one-line values and drops others.
+priv fn Parser.value(mut p: Parser, d: [u8], first: u64, name_at: u64, exported: bool, sig: u64, to: u64) -> u64 {
+    let end = p.stmt_end(name_at, to)
+    let last = end - 1
+    let eq = name_at + 1
+    while eq < end && p.kind(eq) != '=' { eq = p.group_end(eq) + 1 }
+    let from = p.tok(sig).start.to_u64()
+    let stop = p.sig_stop(last)
+    if eq < end && (stop - from > 100 || p.end_line(last) != p.tok(first).line) { stop = p.tok(eq - 1).end.to_u64() }
+    let sym = p.add(d, p.lx.toks[name_at].id, .Const, exported, sig, stop, p.tok(first).line, p.end_line(last))
+    p.references(name_at + 1, end, sym)
+    end
+}
+
+// ---- TypeScript and JavaScript ----
+
+/// The basename of a module path, without quotes or extension: `'../utils/url.ts'` is `url`.
+priv fn Parser.import_module(mut p: Parser, d: [u8], at: u64) {
+    let t = p.tok(at)
+    if t.end < t.start + 2 { return }
+    let s = d[t.start.to_u64() + 1..t.end.to_u64() - 1]
+    while s.len() > 0 && s[s.len() - 1] == '/' { s = s[0..s.len() - 1] }
+    let from = match std.bytes.rfind_byte(s, '/') { .Some(i) => i + 1, .None => 0 }
+    let base = s[from..s.len()]
+    if p.mask == M_TS {
+        if std.bytes.rfind_byte(base, '.') is .Some(dot) { if dot > 0 { base = base[0..dot] } }
+    }
+    if base.len() == 0 || base.len() > 200 { return }
+    let id = p.unit.names.intern(base)
+    p.sync_flags()
+    p.import(id, t.line)
+}
+
+priv fn Parser.sync_flags(mut p: Parser) { while p.flags.len() < p.unit.names.len() { p.flags.push(0) } }
+
+/// Whether the initializer at `k` is a function: `(a) => ..`, `async x => ..`, `function ..`.
+priv fn Parser.is_function_value(p: Parser, k0: u64, to: u64) -> bool {
+    let k = k0
+    if p.is_word(k, K_ASYNC) { k += 1 }
+    if p.is_word(k, K_FUNCTION) { return true }
+    k = p.skip_angles(k, to)
+    if p.kind(k) == '(' {
+        let after = p.kind(p.group_end(k) + 1)
+        return after == T_ARROW || after == ':'
+    }
+    p.is_ident(k) && p.kind(k + 1) == T_ARROW
+}
+
+/// `name = (a) => body` and `name: T = function () {}`, whose `=` is at `eq`.
+priv fn Parser.function_value(mut p: Parser, d: [u8], first: u64, name_at: u64, eq: u64, kind: Kind, exported: bool, sig: u64, to: u64) -> u64 {
+    let end = p.stmt_end(name_at, to)
+    let k = eq + 1
+    while k < end && p.kind(k) != T_ARROW && !(p.kind(k) == '{' && !p.brace_in_header(k)) { k = p.group_end(k) + 1 }
+    let stop = if k > eq + 1 { p.tok(k - 1).end.to_u64() } else { p.tok(eq).end.to_u64() }
+    let sym = p.add(d, p.lx.toks[name_at].id, kind, exported, sig, stop, p.tok(first).line, p.end_line(end - 1))
+    p.references(name_at + 1, end, sym)
+    end
+}
+
+/// `import a, { b as c } from 'm'`, from the `import` or `export` at `i`.
+priv fn Parser.import_ts(mut p: Parser, d: [u8], i: u64, to: u64) -> u64 {
+    let end = p.stmt_end(i, to)
+    let k = i + 1
+    while k < end {
+        let t = p.lx.toks[k]
+        if t.kind == T_STR { p.import_module(d, k) }
+        else if t.kind == T_IDENT && t.id != K_FROM && t.id != K_AS && t.id != K_DEFAULT && !(t.id == K_TYPE && p.is_ident(k + 1) && !p.is_word(k + 1, K_FROM)) {
+            // The local alias is what the file uses; the original is what the edge names.
+            if p.is_word(k - 1, K_AS) { p.mark(t.id, F_IMPORTED) } else { p.import(t.id, t.line) }
+        }
+        k += 1
+    }
+    end
+}
+
+priv fn is_ts_modifier(id: u32) -> bool {
+    id == K_EXPORT || id == K_DEFAULT || id == K_DECLARE || id == K_ABSTRACT || id == K_ASYNC || id == K_PUBLIC
+        || id == K_PRIVATE || id == K_PROTECTED || id == K_STATIC || id == K_READONLY || id == K_OVERRIDE
+        || id == K_GET || id == K_SET || id == K_ACCESSOR
+}
+
+/// Whether what follows a possible modifier shows it is a member's own name instead: `get(...)`.
+priv fn Parser.names_member(p: Parser, k: u64) -> bool {
+    match p.kind(k) { '(' | '=' | ':' | ';' | '?' | '!' | '<' | ',' | '}' | 0 => true, _ => false }
+}
+
+priv fn Parser.item_ts(mut p: Parser, d: [u8], first: u64, to: u64, cx: Ctx, depth: u32) -> u64 {
+    let i = first
+    let exported = false
+    let hidden = false
+    let default = false
+    let sig = first
+    if p.is_word(i, K_IMPORT) && p.kind(i + 1) != '(' && p.kind(i + 1) != '.' { return p.import_ts(d, i, to) }
+    while p.is_ident(i) && is_ts_modifier(p.lx.toks[i].id) && !p.names_member(i + 1) {
+        let id = p.lx.toks[i].id
+        if id == K_EXPORT { exported = true }
+        if id == K_DEFAULT { default = true }
+        if id == K_PRIVATE || id == K_PROTECTED { hidden = true }
+        i += 1
+        if id == K_EXPORT || id == K_DEFAULT || id == K_DECLARE || id == K_PUBLIC { sig = i }
+        if i >= to { return first }
+    }
+    if cx.scope == .Class { return p.member_ts(d, first, i, sig, to, cx.exported && !hidden, depth) }
+    let t = p.tok(i)
+    if exported && (t.kind == '{' || t.kind == '*') { return p.export_list(d, first, i, to) }
+    if t.kind != T_IDENT { return first }
+    let next = p.tok(i + 1)
+    match t.id {
+        K_FUNCTION => {
+            let at = if next.kind == '*' { i + 2 } else { i + 1 }
+            let name = if p.is_ident(at) { p.lx.toks[at].id } else { K_DEFAULT }
+            if !p.is_ident(at) && !default { return first }
+            p.with_body(d, first, name, if p.is_ident(at) { at } else { i }, .Function, exported, sig, at, to, .None, depth)
+        }
+        K_CLASS => {
+            let named = next.kind == T_IDENT && next.id != K_EXTENDS && next.id != K_IMPLEMENTS
+            if !named && !default { return first }
+            p.with_body(d, first, if named { next.id } else { K_DEFAULT }, if named { i + 1 } else { i }, .Class, exported, sig, i + 1, to, .Some(.Class), depth)
+        }
+        K_INTERFACE if next.kind == T_IDENT => p.with_body(d, first, next.id, i + 1, .Interface, exported, sig, i + 1, to, .None, depth)
+        K_ENUM if next.kind == T_IDENT => p.with_body(d, first, next.id, i + 1, .Enum, exported, sig, i + 1, to, .None, depth)
+        K_CONST if next.kind == T_IDENT && next.id == K_ENUM && p.is_ident(i + 2) =>
+            p.with_body(d, first, p.lx.toks[i + 2].id, i + 2, .Enum, exported, sig, i + 2, to, .None, depth)
+        K_NAMESPACE | K_MODULE if (next.kind == T_IDENT || next.kind == T_STR) && !next.nl => {
+            let head = p.find_body(i + 1, to)
+            if !head.has_body { return first }
+            let close = p.group_end(head.at)
+            if next.kind == T_STR { p.items(d, head.at + 1, close, cx, depth + 1); return close + 1 }
+            p.with_body(d, first, next.id, i + 1, .Module, exported, sig, i + 1, to, .Some(.Top), depth)
+        }
+        K_TYPE if next.kind == T_IDENT && !next.nl && (p.kind(i + 2) == '=' || p.kind(i + 2) == '<') => {
+            let end = p.stmt_end(i + 1, to)
+            let sym = p.add(d, next.id, .Type, exported, sig, p.sig_stop(end - 1), p.tok(first).line, p.end_line(end - 1))
+            p.references(i + 2, end, sym)
+            end
+        }
+        K_CONST | K_LET | K_VAR if p.is_ident(i + 1) => {
+            let end = p.stmt_end(i, to)
+            let eq = i + 2
+            while eq < end && p.kind(eq) != '=' { eq = p.group_end(eq) + 1 }
+            if eq < end && p.is_function_value(eq + 1, end) { return p.function_value(d, first, i + 1, eq, .Function, exported, sig, to) }
+            p.value(d, first, i + 1, exported, sig, to)
+        }
+        _ if default => {
+            // `export default expr`: the file's default value.
+            let end = p.stmt_end(i, to)
+            if p.is_name(i) && end <= i + 2 { p.export_name(t.id) }
+            p.references(i, end, cx.sym)
+            end
+        }
+        _ => first
+    }
+}
+
+/// Marks the file's symbols called `name` as exported.
+priv fn Parser.export_name(mut p: Parser, name: u32) {
+    let k = p.unit.syms.len()
+    while k > 0 {
+        k -= 1
+        if p.unit.syms[k].file != p.file { return }
+        if p.unit.syms[k].name == name { p.unit.syms[k].exported = true }
+    }
+}
+
+/// `export { a, b as c }`, with or without `from 'm'`, and `export * from 'm'`.
+priv fn Parser.export_list(mut p: Parser, d: [u8], first: u64, i: u64, to: u64) -> u64 {
+    let end = p.stmt_end(first, to)
+    for k in i..end { if p.kind(k) == T_STR { return p.import_ts(d, first, to) } }
+    for k in i..end {
+        if p.is_ident(k) && !p.is_word(k - 1, K_AS) { p.export_name(p.lx.toks[k].id) }
+    }
+    end
+}
+
+/// A class member whose name should be at `i`: a method, an accessor or a function property.
+priv fn Parser.member_ts(mut p: Parser, d: [u8], first: u64, i0: u64, sig: u64, to: u64, exported: bool, depth: u32) -> u64 {
+    let i = i0
+    if p.kind(i) == '*' { i += 1 }
+    let private = p.kind(i) == '#'
+    if private { i += 1 }
+    if !p.is_ident(i) { return first }
+    let name = p.lx.toks[i].id
+    let k = i + 1
+    if p.kind(k) == '?' || p.kind(k) == '!' { k += 1 }
+    match p.kind(k) {
+        '(' | '<' => p.with_body(d, first, name, i, .Method, exported && !private, sig, k, to, .None, depth)
+        '=' | ':' => {
+            let end = p.stmt_end(first, to)
+            let eq = k
+            while eq < end && p.kind(eq) != '=' { eq = p.group_end(eq) + 1 }
+            if eq < end && p.is_function_value(eq + 1, end) { return p.function_value(d, first, i, eq, .Method, exported && !private, sig, to) }
+            first
+        }
+        _ => first
+    }
+}
+
+// ---- Go ----
+
+priv fn Parser.is_upper(p: Parser, name: u32) -> bool {
+    let c = p.unit.names.text(name)[0]
+    c >= 'A' && c <= 'Z'
+}
+
+priv fn Parser.item_go(mut p: Parser, d: [u8], first: u64, to: u64, cx: Ctx) -> u64 {
+    let t = p.lx.toks[first]
+    if t.kind != T_IDENT { return first }
+    let at = first + 1
+    match t.id {
+        K_FUNC => {
+            let method = p.kind(at) == '('
+            if method { at = p.group_end(at) + 1 }
+            if !p.is_ident(at) { return first }
+            let name = p.lx.toks[at].id
+            if method { p.references(first + 1, at, NONE) }
+            p.with_body(d, first, name, at, if method { .Method } else { .Function }, p.is_upper(name), first, at, to, .None, 0)
+        }
+        K_TYPE | K_CONST | K_VAR | K_IMPORT => {
+            if p.kind(at) != '(' {
+                let e = p.spec_go(d, t.id, first, at, first, to)
+                return std.num.max(e, first + 1)
+            }
+            let close = p.group_end(at)
+            let k = at + 1
+            while k < close { k = std.num.max(p.spec_go(d, t.id, k, k, k, close), k + 1) }
+            close + 1
+        }
+        _ => first
+    }
+}
+
+/// One spec of a `type`, `const`, `var` or `import` declaration, whose name is at `at`.
+priv fn Parser.spec_go(mut p: Parser, d: [u8], what: u32, first: u64, at: u64, sig: u64, to: u64) -> u64 {
+    if what == K_IMPORT {
+        let end = p.stmt_end(at, to)
+        for k in at..end {
+            if p.kind(k) == T_STR { p.import_module(d, k) }
+            else if p.is_ident(k) { p.mark(p.lx.toks[k].id, F_IMPORTED) }
+        }
+        return end
+    }
+    if !p.is_ident(at) { return at + 1 }
+    let name = p.lx.toks[at].id
+    let exported = p.is_upper(name)
+    if what != K_TYPE { return p.value(d, first, at, exported, sig, to) }
+    let k = at + 1
+    // `type Set[K comparable] struct`: type parameters come before the type itself.
+    if p.kind(k) == '[' && p.is_ident(k + 1) && p.is_ident(k + 2) { k = p.group_end(k) + 1 }
+    let kind: Kind = if p.is_word(k, K_STRUCT) { .Struct } else if p.is_word(k, K_INTERFACE) { .Interface } else { .Type }
+    let end = p.stmt_end(first, to)
+    let stop = if kind == .Type { p.sig_stop(end - 1) } else { p.tok(k).end.to_u64() }
+    let sym = p.add(d, name, kind, exported, sig, stop, p.tok(first).line, p.end_line(end - 1))
+    p.references(at + 1, end, sym)
+    end
+}
+
+// ---- Rust ----
+
+priv fn Parser.item_rust(mut p: Parser, d: [u8], first: u64, to: u64, cx: Ctx, depth: u32) -> u64 {
+    let i = first
+    let exported = false
+    // `#[attr]` and `#![attr]` belong to the item after them but not to its lines.
+    if p.kind(i) == '#' {
+        let k = if p.kind(i + 1) == '!' { i + 2 } else { i + 1 }
+        return if p.kind(k) == '[' { p.group_end(k) + 1 } else { first }
+    }
+    let sig = first
+    loop {
+        let t = p.tok(i)
+        if t.kind == T_STR && p.is_word(i - 1, K_EXTERN) { i += 1; continue }
+        if t.kind != T_IDENT { return first }
+        if t.id == K_PUB {
+            exported = true
+            i += 1
+            if p.kind(i) == '(' { i = p.group_end(i) + 1 }
+            sig = i
+            continue
+        }
+        let next = p.tok(i + 1)
+        let qualifies = t.id == K_UNSAFE || t.id == K_ASYNC || t.id == K_DEFAULT || t.id == K_EXTERN
+            || (t.id == K_CONST && next.kind == T_IDENT && (next.id == K_FN || next.id == K_UNSAFE || next.id == K_ASYNC || next.id == K_EXTERN))
+        if qualifies && (next.kind == T_IDENT || next.kind == T_STR) { i += 1; continue }
+        break
+    }
+    let t = p.tok(i)
+    let next = p.tok(i + 1)
+    let member = cx.scope == .Impl || cx.scope == .Trait
+    if cx.scope == .Trait { exported = cx.exported }
+    match t.id {
+        K_FN if next.kind == T_IDENT =>
+            p.with_body(d, first, next.id, i + 1, if member { .Method } else { .Function }, exported, sig, i + 2, to, .None, depth)
+        K_STRUCT | K_UNION if next.kind == T_IDENT => p.with_body(d, first, next.id, i + 1, .Struct, exported, sig, i + 2, to, .None, depth)
+        K_ENUM if next.kind == T_IDENT => p.with_body(d, first, next.id, i + 1, .Enum, exported, sig, i + 2, to, .None, depth)
+        K_TRAIT if next.kind == T_IDENT => p.with_body(d, first, next.id, i + 1, .Trait, exported, sig, i + 2, to, .Some(.Trait), depth)
+        K_MOD if next.kind == T_IDENT => {
+            if p.kind(i + 2) == ';' { return i + 3 }
+            p.with_body(d, first, next.id, i + 1, .Module, exported, sig, i + 2, to, .Some(.Top), depth)
+        }
+        K_TYPE if next.kind == T_IDENT => {
+            let end = p.stmt_end(i, to)
+            let sym = p.add(d, next.id, .Type, exported, sig, p.sig_stop(end - 1), p.tok(first).line, p.end_line(end - 1))
+            p.references(i + 2, end, sym)
+            end
+        }
+        K_CONST | K_STATIC if next.kind == T_IDENT => {
+            let at = if next.id == K_MUT { i + 2 } else { i + 1 }
+            if !p.is_ident(at) { return first }
+            p.value(d, first, at, exported, sig, to)
+        }
+        K_IMPL => {
+            let at = p.impl_target(i + 1, to)
+            if at == NONE.to_u64() { return first }
+            let end = p.with_body(d, first, p.lx.toks[at].id, i, .Impl, false, sig, i + 1, to, .Some(.Impl), depth)
+            end
+        }
+        K_MACRO_RULES if next.kind == '!' && p.is_ident(i + 2) => {
+            let head = p.find_body(i + 3, to)
+            let close = p.group_end(head.at)
+            let sym = p.add(d, p.lx.toks[i + 2].id, .Macro, true, i, p.tok(i + 2).end.to_u64(), p.tok(first).line, p.tok(close).line)
+            p.references(i + 3, close, sym)
+            close + 1
+        }
+        K_USE => {
+            let end = p.stmt_end(i, to)
+            for k in i + 1..end {
+                if !p.is_name(k) { continue }
+                let u = p.lx.toks[k]
+                if p.is_word(k - 1, K_AS) { p.mark(u.id, F_IMPORTED); continue }
+                if p.kind(k + 1) != T_PATH { p.import(u.id, u.line) }
+            }
+            end
+        }
+        _ => first
+    }
+}
+
+/// The token naming the type an `impl` header at `from` is for: `Vec` in `impl<T> A<T> for b::Vec<T>`.
+priv fn Parser.impl_target(p: Parser, from: u64, to: u64) -> u64 {
+    let k = p.skip_angles(from, to)
+    let name = NONE.to_u64()
+    while k < to {
+        let t = p.lx.toks[k]
+        if t.kind == '{' || t.kind == ';' { break }
+        if t.kind == '<' {
+            let e = p.skip_angles(k, to)
+            if e == k { break }
+            k = e
+            continue
+        }
+        if t.kind == T_IDENT {
+            if t.id == K_WHERE { break }
+            if t.id == K_FOR { name = NONE.to_u64() }
+            else if !p.reserved(t.id) { name = k }
+        }
+        k = p.group_end(k) + 1
+    }
+    name
+}
+
+// ---- Blood ----
+
+priv fn is_blood_modifier(id: u32) -> bool {
+    id == K_PUB || id == K_PRIV || id == K_EXTERN || id == K_LINEAR || id == K_SHAREABLE || id == K_CONST
+}
+
+priv fn Parser.item_blood(mut p: Parser, d: [u8], start: u64, to: u64, cx: Ctx, depth: u32) -> u64 {
+    let i = start
+    // Attributes belong to the item after them but not to its lines.
+    let first = start
+    let exported = false
+    let sig = first
+    while i < to {
+        if p.kind(i) == '@' && p.is_ident(i + 1) {
+            i += 2
+            if p.kind(i) == '(' { i = p.group_end(i) + 1 }
+            sig = i
+            first = i
+            continue
+        }
+        if !p.is_ident(i) { return start }
+        let id = p.lx.toks[i].id
+        if !is_blood_modifier(id) || !p.is_ident(i + 1) { break }
+        if id == K_CONST && !p.is_word(i + 1, K_FN) { break }
+        if id == K_PUB { exported = true }
+        i += 1
+        if id == K_PUB || id == K_PRIV { sig = i }
+    }
+    let t = p.tok(i)
+    // `fn Vec.push`: the last segment names it, the rest says whose it is.
+    let at = i + 1
+    if !p.is_ident(at) { return if t.kind == T_IDENT && t.id == K_TEST && p.kind(at) == T_STR { p.test_blood(i, to) } else { start } }
+    while p.kind(at + 1) == '.' && p.is_ident(at + 2) { at += 2 }
+    let name = p.lx.toks[at].id
+    let member = cx.scope == .Impl || cx.scope == .Trait || at > i + 1
+    if cx.scope == .Trait { exported = cx.exported }
+    match t.id {
+        K_FN => {
+            if at > i + 1 { p.edge(NONE, p.lx.toks[at - 2].id, t.line, .Ref) }
+            p.with_body(d, first, name, at, if member { .Method } else { .Function }, exported, sig, at + 1, to, .None, depth)
+        }
+        K_STRUCT | K_UNION => p.with_body(d, first, name, at, .Struct, exported, sig, at + 1, to, .None, depth)
+        K_ENUM => p.with_body(d, first, name, at, .Enum, exported, sig, at + 1, to, .None, depth)
+        K_TRAIT => p.with_body(d, first, name, at, .Trait, exported, sig, at + 1, to, .Some(.Trait), depth)
+        K_SERVICE => p.with_body(d, first, name, at, .Interface, exported, sig, at + 1, to, .Some(.Trait), depth)
+        K_LAYER => p.with_body(d, first, name, at, .Impl, exported, sig, at + 1, to, .Some(.Impl), depth)
+        K_IMPL => {
+            let target = p.impl_target(i + 1, to)
+            if target == NONE.to_u64() { return start }
+            p.with_body(d, first, p.lx.toks[target].id, i, .Impl, false, sig, i + 1, to, .Some(.Impl), depth)
+        }
+        K_TYPE | K_BUNDLE => {
+            let end = p.stmt_end(i, to)
+            let sym = p.add(d, name, .Type, exported, sig, p.sig_stop(end - 1), p.tok(first).line, p.end_line(end - 1))
+            p.references(at + 1, end, sym)
+            end
+        }
+        K_CONST => p.value(d, first, at, exported, sig, to)
+        K_NAMESPACE => p.stmt_end(i, to)
+        _ => start
+    }
+}
+
+/// `test "name" { .. }` declares nothing; its body only refers to things.
+priv fn Parser.test_blood(mut p: Parser, i: u64, to: u64) -> u64 {
+    let head = p.find_body(i + 2, to)
+    let end = if head.has_body { p.group_end(head.at) + 1 } else { head.at }
+    p.references(i + 2, end, NONE)
+    end
+}
+
+// ---- C, C++, C# and Java ----
+
+/// Types and functions with a body. Prototypes, fields and macros are references only.
+priv fn Parser.item_c(mut p: Parser, d: [u8], first: u64, to: u64, cx: Ctx, depth: u32) -> u64 {
+    let k = first
+    let exported = true
+    while k < to && k < first + 60 {
+        let t = p.lx.toks[k]
+        if t.kind == ';' || t.kind == '{' || t.kind == '}' || t.kind == '=' { return first }
+        if t.kind == T_IDENT {
+            if t.id == K_PRIVATE || t.id == K_PROTECTED || (t.id == K_STATIC && cx.scope == .Top) { exported = false }
+            let kind: Option<Kind> = match t.id {
+                K_CLASS | K_RECORD => .Some(.Class), K_STRUCT | K_UNION => .Some(.Struct), K_ENUM => .Some(.Enum)
+                K_INTERFACE => .Some(.Interface), K_NAMESPACE => .Some(.Module), _ => .None
+            }
+            if kind is .Some(what) {
+                let at = k + 1
+                if p.is_word(at, K_CLASS) || p.is_word(at, K_STRUCT) { at += 1 }
+                while (p.kind(at + 1) == '.' || p.kind(at + 1) == T_PATH) && p.is_ident(at + 2) { at += 2 }
+                if !p.is_name(at) { return first }
+                let head = p.find_body(at + 1, to)
+                if !head.has_body { return first }
+                // `struct x f() {`: a function that returns a struct.
+                let type_ends = p.kind(at + 1)
+                if type_ends == '{' || type_ends == ':' || type_ends == '<' || type_ends == '(' || p.is_word(at + 1, K_EXTENDS) || p.is_word(at + 1, K_IMPLEMENTS) || p.is_word(at + 1, K_FINAL) {
+                    return p.with_body(d, first, p.lx.toks[at].id, at, what, exported, first, at + 1, to, if what == .Enum { .None } else if what == .Module { .Some(.Top) } else { .Some(.Class) }, depth)
+                }
+            }
+        }
+        if t.kind == '(' {
+            if k == first || !p.is_name(k - 1) { return first }
+            let head = p.find_body(k, to)
+            if !head.has_body || p.kind(head.at) != '{' { return first }
+            for q in p.group_end(k) + 1..head.at { if p.kind(q) == '=' { return first } }
+            let member = cx.scope == .Class || (k >= 2 && p.kind(k - 2) == T_PATH)
+            return p.with_body(d, first, p.lx.toks[k - 1].id, k - 1, if member { .Method } else { .Function }, exported && cx.exported, first, k, to, .None, depth)
+        }
+        k = if t.kind == '<' { std.num.max(p.skip_angles(k, to), k + 1) } else { p.group_end(k) + 1 }
+    }
+    first
+}
+
+// ---- Python ----
+
+priv fn column(d: [u8], at: u32) -> u32 {
+    let i = at.to_u64()
+    while i > 0 && d[i - 1] != '\n' { i -= 1 }
+    at - i.to_u32()
+}
+
+/// Closes every open `def` and `class` indented at least as far as `col`.
+priv fn Parser.close_py(mut p: Parser, col: u32, last_line: u32) {
+    while p.py.len() > 0 && p.py[p.py.len() - 1].col >= col {
+        let sym = p.py[p.py.len() - 1].sym
+        if sym != NONE { p.unit.syms[sym.to_u64()].end = last_line }
+        p.py.truncate(p.py.len() - 1)
+    }
+}
+
+/// The first token of the next logical line after `from`.
+priv fn Parser.next_line_py(p: Parser, from: u64) -> u64 {
+    let k = p.group_end(from) + 1
+    while k < p.lx.toks.len() && !p.lx.toks[k].nl && p.kind(k) != ';' { k = p.group_end(k) + 1 }
+    std.num.min(k, p.lx.toks.len())
+}
+
+priv fn Parser.python(mut p: Parser, d: [u8]) {
+    p.py.clear()
+    let n = p.lx.toks.len()
+    let i: u64 = 0
+    while i < n {
+        let t = p.lx.toks[i]
+        let end = p.next_line_py(i)
+        if t.nl { p.close_py(column(d, t.start), if i > 0 { p.end_line(i - 1) } else { 1 }) }
+        let col = column(d, t.start)
+        let at = if p.is_word(i, K_ASYNC) { i + 1 } else { i }
+        let enclosing = if p.py.len() > 0 { p.py[p.py.len() - 1].sym } else { NONE }
+        let in_class = p.py.len() > 0 && p.py[p.py.len() - 1].class
+        if (p.is_word(at, K_DEF) || p.is_word(at, K_CLASS)) && p.is_ident(at + 1) {
+            let colon = at + 2
+            while colon < end && p.kind(colon) != ':' { colon = p.group_end(colon) + 1 }
+            colon = std.num.min(colon, end - 1)
+            let name = p.lx.toks[at + 1].id
+            let class = p.is_word(at, K_CLASS)
+            let public = p.unit.names.text(name)[0] != '_'
+            if p.py.len() == 0 || in_class {
+                if in_class && !p.unit.syms[enclosing.to_u64()].exported { public = false }
+                let kind: Kind = if class { .Class } else if in_class { .Method } else { .Function }
+                let stop = p.tok(if p.kind(colon) == ':' { colon - 1 } else { colon }).end.to_u64()
+                let sym = p.add(d, name, kind, public, i, stop, t.line, p.end_line(end - 1))
+                p.py.push(PyDef { col, sym, class })
+                p.references(at + 2, end, sym)
+            } else {
+                // A nested function is part of the one around it.
+                p.mark(name, F_LOCAL)
+                p.references(at + 2, end, enclosing)
+            }
+        } else if p.is_word(i, K_IMPORT) || p.is_word(i, K_FROM) {
+            p.import_py(i, end)
+        } else if p.py.len() == 0 && col == 0 && p.is_name(i) && (p.kind(i + 1) == '=' || p.kind(i + 1) == ':') {
+            let eq = i + 1
+            while eq < end && p.kind(eq) != '=' { eq = p.group_end(eq) + 1 }
+            let short = p.end_line(end - 1) == t.line && p.tok(end - 1).end - t.start <= 100
+            let stop = if short { end - 1 } else { std.num.min(eq, end) - 1 }
+            let sym = p.add(d, t.id, .Const, p.unit.names.text(t.id)[0] != '_', i, p.tok(stop).end.to_u64(), t.line, p.end_line(end - 1))
+            p.references(i + 1, end, sym)
+        } else {
+            p.references(i, end, enclosing)
+        }
+        i = std.num.max(end, i + 1)
+    }
+    p.close_py(0, if n > 0 { p.end_line(n - 1) } else { 1 })
+}
+
+/// `import a.b as c` names `b`; `from m import x as y` names `x` and `m`.
+priv fn Parser.import_py(mut p: Parser, i: u64, end: u64) {
+    for k in i + 1..end {
+        if !p.is_name(k) { continue }
+        let t = p.lx.toks[k]
+        if p.is_word(k - 1, K_AS) { p.mark(t.id, F_IMPORTED) }
+        else if p.kind(k + 1) != '.' { p.import(t.id, t.line) }
+    }
+}
+
+// ---- line-based languages ----
+
+/// A symbol for the text `d[from..to]` itself.
+priv fn Parser.add_line(mut p: Parser, d: [u8], from: u64, to: u64, name: [u8], kind: Kind, line: u32) {
+    let (sig_off, sig_len) = p.push_sig(d, from, to)
+    let id = p.unit.names.intern(name)
+    p.unit.syms.push(Sym { file: p.file, name: id, sig_off, sig_len, kind, exported: false, start: line, end: line })
+}
+
+priv fn Parser.markdown(mut p: Parser, d: [u8]) -> u32 {
+    let floor = p.unit.syms.len()
+    let line: u32 = 0
+    let at: u64 = 0
+    let fenced = false
+    while at < d.len() {
+        let from = at
+        let end = std.bytes.next_line(d, mut at)
+        line += 1
+        let s = d[from..end]
+        if std.bytes.starts_with(s, b"```") || std.bytes.starts_with(s, b"~~~") { fenced = !fenced; continue }
+        if fenced || s.len() < 3 || s[0] != '#' { continue }
+        let level: u64 = 0
+        while level < s.len() && s[level] == '#' { level += 1 }
+        if level > 6 || level >= s.len() || s[level] != ' ' { continue }
+        let title = std.bytes.trim_ascii(s[level..s.len()])
+        if title.len() == 0 { continue }
+        // A section runs to the next heading.
+        if p.unit.syms.len() > floor { p.unit.syms[p.unit.syms.len() - 1].end = line - 1 }
+        p.add_line(d, from, end, title[0..std.num.min(title.len(), 80)], .Heading, line)
+    }
+    if p.unit.syms.len() > floor { p.unit.syms[p.unit.syms.len() - 1].end = line }
+    line
+}
+
+/// The next space-separated word of `s` from `at`, stopping at `(` too.
+priv fn next_word(s: [u8], mut at: u64) -> [u8] from { s } {
+    while at < s.len() && std.bytes.is_space(s[at]) { at += 1 }
+    let from = at
+    while at < s.len() && !std.bytes.is_space(s[at]) && s[at] != '(' && s[at] != ';' { at += 1 }
+    s[from..at]
+}
+
+priv fn word_is(w: [u8], lit: str) -> bool { w.len() == lit.len() && std.bytes.eq_ignore_ascii_case(w, 0, w.len(), lit) }
+
+/// `CREATE [OR REPLACE] [UNIQUE] TABLE|VIEW|FUNCTION|... [IF NOT EXISTS] name`.
+priv fn Parser.sql(mut p: Parser, d: [u8]) -> u32 {
+    let line: u32 = 0
+    let at: u64 = 0
+    while at < d.len() {
+        let from = at
+        let end = std.bytes.next_line(d, mut at)
+        line += 1
+        let s = d[from..end]
+        let k: u64 = 0
+        if !word_is(next_word(s, mut k), "create") { continue }
+        for _ in 0u64..5 {
+            let w = next_word(s, mut k)
+            if w.len() == 0 { break }
+            if word_is(w, "table") || word_is(w, "view") || word_is(w, "function") || word_is(w, "procedure") || word_is(w, "index") || word_is(w, "trigger") || word_is(w, "type") {
+                let name = next_word(s, mut k)
+                if word_is(name, "if") {
+                    let _ = next_word(s, mut k)
+                    let _ = next_word(s, mut k)
+                    name = next_word(s, mut k)
+                }
+                name = unquoted(name)
+                if name.len() > 0 && name.len() < 200 { p.add_line(d, from, end, name, .Table, line) }
+                break
+            }
+        }
+    }
+    line
+}
+
+priv fn unquoted(s: [u8]) -> [u8] from { s } {
+    if s.len() >= 2 && (s[0] == '"' || s[0] == '`' || s[0] == '[') { s[1..s.len() - 1] } else { s }
+}

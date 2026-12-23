@@ -1,0 +1,444 @@
+/// The tokenizer: one pass over a file's bytes into a reusable `Vec<Tok>`, with identifiers
+/// interned and brackets matched, so the parser can look ahead and skip groups in O(1).
+namespace bloodmap
+
+pub const NONE: u32 = std.u32.MAX
+
+/// Token kinds below 32; every other token's kind is its own ASCII byte.
+pub const T_IDENT: u8 = 1
+/// A string, char, template piece or regex. `id` is the number of newlines inside it.
+pub const T_STR: u8 = 2
+pub const T_NUM: u8 = 3
+/// An operator the parser never asks about.
+pub const T_OP: u8 = 4
+/// `=>`
+pub const T_ARROW: u8 = 5
+/// `->`
+pub const T_THIN: u8 = 6
+/// `::`
+pub const T_PATH: u8 = 7
+/// `:=`
+pub const T_WALRUS: u8 = 8
+
+/// `id` is a name id for `T_IDENT`, the partner's index for a matched bracket (else `NONE`), and
+/// the newlines spanned for `T_STR`. `nl` marks the first token on its line.
+@derive(Copy)
+pub struct Tok { kind: u8, nl: bool, id: u32, start: u32, end: u32, line: u32 }
+
+@derive(Copy)
+pub struct NameEnt { off: u32, len: u32, hash: u32 }
+
+/// An append-only string interner. The reserved words hold ids `0..KEYWORD_COUNT`.
+pub struct Names {
+    pub bytes: std.bytes.Bytes
+    pub ents: Vec<NameEnt>
+    priv slots: Vec<u32>
+}
+
+pub fn Names.new() -> Names {
+    let n = Names { bytes: std.bytes.Bytes.with_capacity(16384), ents: Vec.with_capacity(1024), slots: Vec.filled(4096, 0u32) }
+    for i in 0..KEYWORDS.len() { let _ = n.intern(KEYWORDS[i].text) }
+    n
+}
+
+pub fn Names.len(n: Names) -> u64 { n.ents.len() }
+
+/// The text of `id`.
+pub fn Names.text(n: Names, id: u32) -> [u8] {
+    let e = n.ents[id.to_u64()]
+    n.bytes.view_range(e.off.to_u64(), e.off.to_u64() + e.len.to_u64())
+}
+
+@overflow(wrap)
+pub fn name_hash(d: [u8]) -> u32 {
+    let h: u32 = 0x811C_9DC5
+    for i in 0..d.len() { h = (h ^ d[i].to_u32()) * 0x0100_0193 }
+    h
+}
+
+pub fn Names.intern(mut n: Names, d: [u8]) -> u32 { n.intern_hashed(d, name_hash(d)) }
+
+/// Interns `d`, whose `name_hash` the caller already has.
+@overflow(wrap)
+pub fn Names.intern_hashed(mut n: Names, d: [u8], hash: u32) -> u32 {
+    let mask = n.slots.len() - 1
+    let at = (hash ^ (hash >> 15)).to_u64() & mask
+    while n.slots[at] != 0 {
+        let id = n.slots[at] - 1
+        let e = n.ents[id.to_u64()]
+        if e.hash == hash && e.len.to_u64() == d.len() && std.bytes.eq(n.bytes.view_range(e.off.to_u64(), e.off.to_u64() + e.len.to_u64()), d) {
+            return id
+        }
+        at = (at + 1) & mask
+    }
+    let id = n.ents.len().to_u32()
+    n.ents.push(NameEnt { off: n.bytes.len().to_u32(), len: d.len().to_u32(), hash })
+    n.bytes.push_bytes(d)
+    n.slots[at] = id + 1
+    if n.ents.len() * 2 > n.slots.len() { n.rehash() }
+    id
+}
+
+@overflow(wrap)
+priv fn Names.rehash(mut n: Names) {
+    let size = n.slots.len() * 2
+    let mask = size - 1
+    let slots: Vec<u32> = Vec.filled(size, 0u32)
+    for i in 0..n.ents.len() {
+        let hash = n.ents[i].hash
+        let at = (hash ^ (hash >> 15)).to_u64() & mask
+        while slots[at] != 0 { at = (at + 1) & mask }
+        slots[at] = i.to_u32() + 1
+    }
+    n.slots = move slots
+}
+
+priv const C_SPACE: u8 = 1
+priv const C_IDENT: u8 = 2
+priv const C_DIGIT: u8 = 3
+
+/// Bytes at or above 0x80 count as identifier bytes, so any Unicode name stays whole.
+priv const CLASS: [u8; 256] = class_table()
+
+priv fn class_table() -> [u8; 256] {
+    let t: [u8; 256] = [0u8; 256]
+    for i in 0u64..256 {
+        let c = i.to_u8()
+        if c == ' ' || c == '\t' || c == '\r' || c == 12 || c == 11 { t[i] = C_SPACE }
+        else if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || c >= 128 { t[i] = C_IDENT }
+        else if c >= '0' && c <= '9' { t[i] = C_DIGIT }
+    }
+    t
+}
+
+/// The tokenizer's reusable buffers.
+pub struct Lexer {
+    pub toks: Vec<Tok>
+    priv opens: Vec<u32>
+    /// For each open `${`, how many brackets were open when it started, and its quote byte.
+    priv tpl: Vec<(u32, u8)>
+}
+
+pub fn Lexer.new() -> Lexer { Lexer { toks: [], opens: [], tpl: [] } }
+
+/// One file's cursor.
+@derive(Copy)
+priv struct Cur { i: u64, line: u32, nl: bool }
+
+priv fn Lexer.push(mut lx: Lexer, mut c: Cur, kind: u8, id: u32, start: u64, end: u64, line: u32) {
+    lx.toks.push(Tok { kind, nl: c.nl, id, start: start.to_u32(), end: end.to_u32(), line })
+    c.nl = false
+}
+
+/// The end of a quoted run opened before `from`: just past the closing `q`. Without `multi` it
+/// also stops at the newline, so a stray apostrophe costs at most its line.
+priv fn quoted_end(d: [u8], from: u64, q: u8, multi: bool) -> u64 {
+    let i = from
+    while i < d.len() {
+        let c = d[i]
+        if c == q { return i + 1 }
+        if c == '\\' { i += 2; continue }
+        if c == '\n' && !multi { return i }
+        i += 1
+    }
+    d.len()
+}
+
+priv fn newlines(d: [u8], from: u64, to: u64) -> u32 { std.bytes.count_byte(d[from..to], 10).to_u32() }
+
+/// Whether a `/` after `prev` starts a regex rather than a division.
+priv fn regex_can_start(toks: Vec<Tok>) -> bool {
+    if toks.len() == 0 { return true }
+    let p = toks[toks.len() - 1]
+    match p.kind {
+        '(' | ',' | '=' | ':' | '[' | '!' | '&' | '|' | '?' | '{' | ';' | '+' => true
+        k if k == T_OP || k == T_ARROW => true
+        k if k == T_IDENT => p.id == K_RETURN || p.id == K_TYPEOF || p.id == K_CASE || p.id == K_IN || p.id == K_AWAIT || p.id == K_ELSE
+        _ => false
+    }
+}
+
+/// The end of the regex literal whose body starts at `from`, or 0 when the line has none.
+priv fn regex_end(d: [u8], from: u64) -> u64 {
+    let i = from
+    let in_class = false
+    while i < d.len() {
+        let c = d[i]
+        if c == '\n' { return 0 }
+        if c == '\\' { i += 2; continue }
+        if c == '[' { in_class = true }
+        else if c == ']' { in_class = false }
+        else if c == '/' && !in_class { return i + 1 }
+        i += 1
+    }
+    0
+}
+
+/// Scans a template or interpolated string from `from` to its closing quote or next `${`.
+priv fn Lexer.template(mut lx: Lexer, d: [u8], mut c: Cur, from: u64, start: u64, q: u8) {
+    let i = from
+    let line = c.line
+    while i < d.len() {
+        let b = d[i]
+        if b == q { i += 1; break }
+        if b == '\\' {
+            if i + 1 < d.len() && d[i + 1] == '\n' { c.line += 1 }
+            i += 2
+            continue
+        }
+        if b == '\n' { c.line += 1 }
+        // In Blood, `$$` is a literal `$`.
+        if b == '$' && q == '"' && i + 1 < d.len() && d[i + 1] == '$' { i += 2; continue }
+        if b == '$' && i + 1 < d.len() && d[i + 1] == '{' {
+            i += 2
+            lx.tpl.push((lx.opens.len().to_u32(), q))
+            break
+        }
+        i += 1
+    }
+    if i > d.len() { i = d.len() }
+    lx.push(mut c, T_STR, c.line - line, start, i, line)
+    c.i = i
+}
+
+/// Closes the innermost open bracket that `close` matches, forgetting unclosed ones inside it.
+/// A closer nothing opened is left unmatched.
+priv fn Lexer.close_bracket(mut lx: Lexer, close: u8) -> u32 {
+    let want: u8 = if close == ')' { '(' } else if close == ']' { '[' } else { '{' }
+    let floor = if lx.tpl.len() > 0 { lx.tpl[lx.tpl.len() - 1].0.to_u64() } else { 0 }
+    let k = lx.opens.len()
+    while k > floor {
+        k -= 1
+        let at = lx.opens[k]
+        if lx.toks[at.to_u64()].kind == want {
+            lx.opens.truncate(k)
+            lx.toks[at.to_u64()].id = lx.toks.len().to_u32()
+            return at
+        }
+    }
+    NONE
+}
+
+/// Tokenizes `d` into `lx.toks` and returns its line count.
+pub fn Lexer.run(mut lx: Lexer, d: [u8], mask: u8, mut names: Names) -> u32 {
+    lx.toks.clear()
+    lx.opens.clear()
+    lx.tpl.clear()
+    let n = d.len()
+    let c = Cur { i: 0, line: 1, nl: true }
+    if n > 2 && d[0] == '#' && d[1] == '!' && mask != M_RS { c.i = std.bytes.find_byte(d, 0, n, '\n') }
+    while c.i < n {
+        let i = c.i
+        let b = d[i]
+        if b == '\n' { c.line += 1; c.nl = true; c.i = i + 1; continue }
+        let class = CLASS[b.to_u64()]
+        if class == C_SPACE { c.i = i + 1; continue }
+        if class == C_IDENT { lx.ident(d, mut c, mask, mut names); continue }
+        let next: u8 = if i + 1 < n { d[i + 1] } else { 0 }
+        if class == C_DIGIT {
+            let k = i + 1
+            while k < n && (CLASS[d[k].to_u64()] >= C_IDENT || (d[k] == '.' && k + 1 < n && CLASS[d[k + 1].to_u64()] == C_DIGIT)) { k += 1 }
+            lx.push(mut c, T_NUM, 0, i, k, c.line)
+            c.i = k
+            continue
+        }
+        match b {
+            '/' if next == '/' && mask != M_PY => c.i = std.bytes.find_byte(d, i, n, '\n')
+            '/' if next == '*' && mask != M_PY && mask != M_BL => lx.block_comment(d, mut c, mask == M_RS)
+            '/' if mask == M_TS && next != '>' && regex_can_start(lx.toks) => {
+                let e = regex_end(d, i + 1)
+                if e == 0 { lx.push(mut c, T_OP, 0, i, i + 1, c.line); c.i = i + 1 }
+                else { lx.push(mut c, T_STR, 0, i, e, c.line); c.i = e }
+            }
+            '#' if mask == M_PY || mask == M_C => c.i = std.bytes.find_byte(d, i, n, '\n')
+            '"' => lx.double_quote(d, mut c, mask, next)
+            '\'' => lx.single_quote(d, mut c, mask, next)
+            '`' if mask == M_TS => lx.template(d, mut c, i + 1, i, '`')
+            '`' if mask == M_GO => {
+                let e = std.bytes.find_byte(d, i + 1, n, '`')
+                lx.string(d, mut c, i, if e < n { e + 1 } else { n })
+            }
+            '\\' if next == '\n' => { c.line += 1; c.i = i + 2 }
+            '(' | '[' | '{' => {
+                lx.opens.push(lx.toks.len().to_u32())
+                lx.push(mut c, b, NONE, i, i + 1, c.line)
+                c.i = i + 1
+            }
+            '}' if lx.tpl.len() > 0 && lx.opens.len() <= lx.tpl[lx.tpl.len() - 1].0.to_u64() => {
+                let q = lx.tpl[lx.tpl.len() - 1].1
+                lx.tpl.truncate(lx.tpl.len() - 1)
+                lx.template(d, mut c, i + 1, i, q)
+            }
+            ')' | ']' | '}' => {
+                let open = lx.close_bracket(b)
+                lx.push(mut c, b, open, i, i + 1, c.line)
+                c.i = i + 1
+            }
+            _ => lx.punct(mut c, b, next)
+        }
+    }
+    c.line
+}
+
+priv fn Lexer.string(mut lx: Lexer, d: [u8], mut c: Cur, start: u64, end: u64) {
+    let e = std.num.min(end, d.len())
+    let lines = newlines(d, start, e)
+    let line = c.line
+    lx.push(mut c, T_STR, lines, start, e, line)
+    c.line += lines
+    c.i = e
+}
+
+priv fn Lexer.punct(mut lx: Lexer, mut c: Cur, b: u8, next: u8) {
+    let i = c.i
+    let two: u8 = match b {
+        '=' if next == '>' => T_ARROW
+        '-' if next == '>' => T_THIN
+        ':' if next == ':' => T_PATH
+        ':' if next == '=' => T_WALRUS
+        '=' | '!' | '<' | '>' | '+' | '-' | '*' | '/' | '%' if next == '=' => T_OP
+        '&' if next == '&' => T_OP
+        '|' if next == '|' => T_OP
+        '?' if next == '?' => T_OP
+        '?' if next == '.' => '.'
+        _ => 0
+    }
+    let len: u64 = if two == 0 { 1 } else { 2 }
+    let kind: u8 = if two != 0 { two } else { match b { '+' | '-' | '/' | '%' | '^' | '~' => T_OP, _ => b } }
+    lx.push(mut c, kind, NONE, i, i + len, c.line)
+    c.i = i + len
+}
+
+priv fn Lexer.block_comment(mut lx: Lexer, d: [u8], mut c: Cur, nested: bool) {
+    let n = d.len()
+    let from = c.i
+    let i = from + 2
+    if nested {
+        let depth: u32 = 1
+        while i < n && depth > 0 {
+            if d[i] == '*' && i + 1 < n && d[i + 1] == '/' { depth -= 1; i += 2 }
+            else if d[i] == '/' && i + 1 < n && d[i + 1] == '*' { depth += 1; i += 2 }
+            else { i += 1 }
+        }
+    } else {
+        i = std.num.min(i, n)
+        i = std.bytes.find(d, i, n, b"*/")
+        i = std.num.min(i + 2, n)
+    }
+    let lines = newlines(d, from, i)
+    if lines > 0 { c.line += lines; c.nl = true }
+    c.i = i
+}
+
+@overflow(wrap)
+priv fn Lexer.ident(mut lx: Lexer, d: [u8], mut c: Cur, mask: u8, mut names: Names) {
+    let n = d.len()
+    let start = c.i
+    let k = start
+    let h: u32 = 0x811C_9DC5
+    while k < n && CLASS[d[k].to_u64()] >= C_IDENT {
+        h = (h ^ d[k].to_u32()) * 0x0100_0193
+        k += 1
+    }
+    let len = k - start
+    if len <= 2 && k < n {
+        let q = d[k]
+        if mask == M_PY && (q == '"' || q == '\'') && py_prefix(d[start..k]) {
+            c.i = k
+            lx.py_string(d, mut c, start, q)
+            return
+        }
+        if (mask == M_RS || mask == M_BL) && (q == '"' || q == '#') && raw_prefix(d[start..k]) {
+            let hashes: u64 = 0
+            while k + hashes < n && d[k + hashes] == '#' { hashes += 1 }
+            if k + hashes < n && d[k + hashes] == '"' {
+                lx.string(d, mut c, start, raw_end(d, k + hashes + 1, hashes))
+                return
+            }
+            // `r#name` is the identifier `name`.
+            if hashes == 1 && k + 1 < n && CLASS[d[k + 1].to_u64()] == C_IDENT {
+                let from = k + 1
+                let e = from
+                while e < n && CLASS[d[e].to_u64()] >= C_IDENT { e += 1 }
+                // A raw name is never a keyword, so it keeps its own spelling.
+                let id = names.intern(d[from..e])
+                lx.push(mut c, T_IDENT, id, start, e, c.line)
+                c.i = e
+                return
+            }
+        }
+        if mask == M_RS && q == '\'' && len == 1 && d[start] == 'b' {
+            lx.string(d, mut c, start, quoted_end(d, k + 1, '\'', false))
+            return
+        }
+    }
+    let id = if len > 255 { names.intern(d[start..start + 255]) } else { names.intern_hashed(d[start..k], h) }
+    lx.push(mut c, T_IDENT, id, start, k, c.line)
+    c.i = k
+}
+
+priv fn raw_prefix(p: [u8]) -> bool { p[p.len() - 1] == 'r' && (p.len() == 1 || p[0] == 'b' || p[0] == 'c') }
+
+priv fn py_prefix(p: [u8]) -> bool {
+    for i in 0..p.len() {
+        match p[i] { 'r' | 'R' | 'b' | 'B' | 'f' | 'F' | 'u' | 'U' | 't' | 'T' => (), _ => return false }
+    }
+    true
+}
+
+/// The end of a raw string body closed by `"` and `hashes` hash marks.
+priv fn raw_end(d: [u8], from: u64, hashes: u64) -> u64 {
+    let i = from
+    while i < d.len() {
+        i = std.bytes.find_byte(d, i, d.len(), '"')
+        if i >= d.len() { break }
+        let h: u64 = 0
+        while h < hashes && i + 1 + h < d.len() && d[i + 1 + h] == '#' { h += 1 }
+        if h == hashes { return i + 1 + hashes }
+        i += 1
+    }
+    d.len()
+}
+
+/// A Python string whose opening quote is at `c.i`; `start` includes its prefix.
+priv fn Lexer.py_string(mut lx: Lexer, d: [u8], mut c: Cur, start: u64, q: u8) {
+    let at = c.i
+    if at + 2 < d.len() && d[at + 1] == q && d[at + 2] == q {
+        let i = at + 3
+        while i < d.len() {
+            if d[i] == '\\' { i += 2; continue }
+            if d[i] == q && i + 2 < d.len() && d[i + 1] == q && d[i + 2] == q { i += 3; break }
+            i += 1
+        }
+        lx.string(d, mut c, start, i)
+        return
+    }
+    lx.string(d, mut c, start, quoted_end(d, at + 1, q, false))
+}
+
+priv fn Lexer.double_quote(mut lx: Lexer, d: [u8], mut c: Cur, mask: u8, next: u8) {
+    let i = c.i
+    if mask == M_PY { lx.py_string(d, mut c, i, '"'); return }
+    if mask == M_BL {
+        if next == '"' && i + 2 < d.len() && d[i + 2] == '"' {
+            let e = std.bytes.find(d, i + 3, d.len(), b"\"\"\"")
+            lx.string(d, mut c, i, e + 3)
+            return
+        }
+        lx.template(d, mut c, i + 1, i, '"')
+        return
+    }
+    lx.string(d, mut c, i, quoted_end(d, i + 1, '"', mask == M_RS))
+}
+
+priv fn Lexer.single_quote(mut lx: Lexer, d: [u8], mut c: Cur, mask: u8, next: u8) {
+    let i = c.i
+    if mask == M_PY { lx.py_string(d, mut c, i, '\''); return }
+    if mask == M_RS && next != '\\' {
+        // `'a'` is a char; `'a` is a lifetime, which nothing downstream needs.
+        let k = i + 1
+        while k < d.len() && CLASS[d[k].to_u64()] >= C_IDENT { k += 1 }
+        if k > i + 1 && !(k < d.len() && d[k] == '\'') { c.i = k; return }
+    }
+    lx.string(d, mut c, i, quoted_end(d, i + 1, '\'', false))
+}

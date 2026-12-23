@@ -1,0 +1,72 @@
+/// The languages `bloodmap` knows and how a file name maps to one.
+namespace bloodmap
+
+@derive(Copy, Eq, std.Show)
+pub enum Lang { Text, Ts, Js, Py, Go, Rust, Blood, C, Cpp, CSharp, Java, Markdown, Sql, Json, Yaml, Toml, Shell, Html, Css, Binary }
+
+/// The text stored in `files.lang`.
+pub fn Lang.name(l: Lang) -> str {
+    match l {
+        .Text => "text", .Ts => "typescript", .Js => "javascript", .Py => "python", .Go => "go"
+        .Rust => "rust", .Blood => "blood", .C => "c", .Cpp => "cpp", .CSharp => "csharp"
+        .Java => "java", .Markdown => "markdown", .Sql => "sql", .Json => "json", .Yaml => "yaml"
+        .Toml => "toml", .Shell => "shell", .Html => "html", .Css => "css", .Binary => "binary"
+    }
+}
+
+/// The reserved-word mask of a language the tokenizer scans, or 0 for one it does not.
+pub fn Lang.mask(l: Lang) -> u8 {
+    match l {
+        .Ts | .Js => M_TS
+        .Py => M_PY
+        .Go => M_GO
+        .Rust => M_RS
+        .Blood => M_BL
+        .C | .Cpp | .CSharp | .Java => M_C
+        _ => 0
+    }
+}
+
+priv struct ExtRow { ext: str, lang: Lang }
+
+priv const EXTS: [ExtRow; 101] = [
+    ExtRow { ext: "ts", lang: .Ts }, ExtRow { ext: "tsx", lang: .Ts }, ExtRow { ext: "mts", lang: .Ts }, ExtRow { ext: "cts", lang: .Ts },
+    ExtRow { ext: "js", lang: .Js }, ExtRow { ext: "jsx", lang: .Js }, ExtRow { ext: "mjs", lang: .Js }, ExtRow { ext: "cjs", lang: .Js },
+    ExtRow { ext: "py", lang: .Py }, ExtRow { ext: "pyi", lang: .Py }, ExtRow { ext: "go", lang: .Go }, ExtRow { ext: "rs", lang: .Rust },
+    ExtRow { ext: "blood", lang: .Blood }, ExtRow { ext: "c", lang: .C }, ExtRow { ext: "h", lang: .C }, ExtRow { ext: "cc", lang: .Cpp },
+    ExtRow { ext: "cpp", lang: .Cpp }, ExtRow { ext: "cxx", lang: .Cpp }, ExtRow { ext: "hpp", lang: .Cpp }, ExtRow { ext: "hh", lang: .Cpp },
+    ExtRow { ext: "cs", lang: .CSharp }, ExtRow { ext: "java", lang: .Java }, ExtRow { ext: "md", lang: .Markdown }, ExtRow { ext: "mdx", lang: .Markdown },
+    ExtRow { ext: "markdown", lang: .Markdown }, ExtRow { ext: "sql", lang: .Sql }, ExtRow { ext: "json", lang: .Json }, ExtRow { ext: "jsonc", lang: .Json },
+    ExtRow { ext: "yaml", lang: .Yaml }, ExtRow { ext: "yml", lang: .Yaml }, ExtRow { ext: "toml", lang: .Toml }, ExtRow { ext: "sh", lang: .Shell },
+    ExtRow { ext: "bash", lang: .Shell }, ExtRow { ext: "zsh", lang: .Shell }, ExtRow { ext: "html", lang: .Html }, ExtRow { ext: "htm", lang: .Html },
+    ExtRow { ext: "css", lang: .Css }, ExtRow { ext: "scss", lang: .Css }, ExtRow { ext: "less", lang: .Css },
+    ExtRow { ext: "png", lang: .Binary }, ExtRow { ext: "jpg", lang: .Binary }, ExtRow { ext: "jpeg", lang: .Binary }, ExtRow { ext: "gif", lang: .Binary },
+    ExtRow { ext: "webp", lang: .Binary }, ExtRow { ext: "avif", lang: .Binary }, ExtRow { ext: "ico", lang: .Binary }, ExtRow { ext: "icns", lang: .Binary },
+    ExtRow { ext: "bmp", lang: .Binary }, ExtRow { ext: "tiff", lang: .Binary }, ExtRow { ext: "psd", lang: .Binary }, ExtRow { ext: "pdf", lang: .Binary },
+    ExtRow { ext: "woff", lang: .Binary }, ExtRow { ext: "woff2", lang: .Binary }, ExtRow { ext: "ttf", lang: .Binary }, ExtRow { ext: "otf", lang: .Binary },
+    ExtRow { ext: "eot", lang: .Binary }, ExtRow { ext: "mp3", lang: .Binary }, ExtRow { ext: "mp4", lang: .Binary }, ExtRow { ext: "m4a", lang: .Binary },
+    ExtRow { ext: "mov", lang: .Binary }, ExtRow { ext: "webm", lang: .Binary }, ExtRow { ext: "wav", lang: .Binary }, ExtRow { ext: "ogg", lang: .Binary },
+    ExtRow { ext: "flac", lang: .Binary }, ExtRow { ext: "zip", lang: .Binary }, ExtRow { ext: "gz", lang: .Binary }, ExtRow { ext: "tgz", lang: .Binary },
+    ExtRow { ext: "bz2", lang: .Binary }, ExtRow { ext: "xz", lang: .Binary }, ExtRow { ext: "zst", lang: .Binary }, ExtRow { ext: "7z", lang: .Binary },
+    ExtRow { ext: "rar", lang: .Binary }, ExtRow { ext: "tar", lang: .Binary }, ExtRow { ext: "jar", lang: .Binary }, ExtRow { ext: "class", lang: .Binary },
+    ExtRow { ext: "exe", lang: .Binary }, ExtRow { ext: "dll", lang: .Binary }, ExtRow { ext: "so", lang: .Binary }, ExtRow { ext: "dylib", lang: .Binary },
+    ExtRow { ext: "a", lang: .Binary }, ExtRow { ext: "o", lang: .Binary }, ExtRow { ext: "obj", lang: .Binary }, ExtRow { ext: "lib", lang: .Binary },
+    ExtRow { ext: "rlib", lang: .Binary }, ExtRow { ext: "rmeta", lang: .Binary }, ExtRow { ext: "wasm", lang: .Binary }, ExtRow { ext: "node", lang: .Binary },
+    ExtRow { ext: "pyc", lang: .Binary }, ExtRow { ext: "pyo", lang: .Binary }, ExtRow { ext: "db", lang: .Binary }, ExtRow { ext: "sqlite", lang: .Binary },
+    ExtRow { ext: "sqlite3", lang: .Binary }, ExtRow { ext: "bin", lang: .Binary }, ExtRow { ext: "dat", lang: .Binary }, ExtRow { ext: "pack", lang: .Binary },
+    ExtRow { ext: "idx", lang: .Binary }, ExtRow { ext: "parquet", lang: .Binary }, ExtRow { ext: "onnx", lang: .Binary }, ExtRow { ext: "safetensors", lang: .Binary },
+    ExtRow { ext: "gguf", lang: .Binary }, ExtRow { ext: "bstb", lang: .Binary },
+]
+
+/// The language of a file, by its extension.
+pub fn lang_of(path: [u8]) -> Lang {
+    let slash = match std.bytes.rfind_byte(path, '/') { .Some(i) => i + 1, .None => 0 }
+    let .Some(dot) = std.bytes.rfind_byte(path, '.') else { return .Text }
+    if dot < slash { return .Text }
+    let ext = path[dot + 1..path.len()]
+    if ext.len() == 0 || ext.len() > 12 { return .Text }
+    for i in 0..EXTS.len() {
+        if std.bytes.eq(ext, EXTS[i].ext) { return EXTS[i].lang }
+    }
+    .Text
+}

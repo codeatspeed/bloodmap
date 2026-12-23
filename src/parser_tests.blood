@@ -1,0 +1,277 @@
+namespace bloodmap
+
+/// One line per symbol: `start-end kind[*] name | signature`, `*` when exported.
+priv fn outline(src: str, lang: Lang) -> str {
+    let p = Parser.new()
+    let _ = p.parse(src, lang, 0)
+    let out = std.bytes.Bytes.new()
+    for s in p.unit.syms {
+        out.push_str("${s.start}-${s.end} ${s.kind.name()}${if s.exported { "*" } else { "" }} ")
+        out.push_bytes(p.unit.names.text(s.name))
+        out.push_str(" | ")
+        out.push_bytes(p.unit.sigs.view_range(s.sig_off.to_u64(), s.sig_off.to_u64() + s.sig_len.to_u64()))
+        out.push_byte('\n')
+    }
+    out.to_str() ?? "<bad utf8>"
+}
+
+/// One line per edge: `line kind src>dst`.
+priv fn links(src: str, lang: Lang) -> str {
+    let p = Parser.new()
+    let _ = p.parse(src, lang, 0)
+    let out = std.bytes.Bytes.new()
+    for e in p.unit.edges {
+        out.push_str("${e.line} ${e.kind.name()} ")
+        if e.src != NONE { out.push_bytes(p.unit.names.text(p.unit.syms[e.src.to_u64()].name)) }
+        out.push_byte('>')
+        out.push_bytes(p.unit.names.text(e.dst))
+        out.push_byte('\n')
+    }
+    out.to_str() ?? "<bad utf8>"
+}
+
+priv fn same(got: str, want: str) -> bool {
+    if got.trim() == want.trim() { return true }
+    let _ = dbg("\n--- got\n$got\n--- want\n$want")
+    false
+}
+
+test "typescript declarations" {
+    let src = r#"import { a, b as c } from './lib/util.ts'
+export function add<T extends { x: number }>(p: T, q: { y: 1 }): { z: number } {
+  return helper(p)
+}
+function helper(x) { return `a${add(x, { y: 1 })}b}` }
+export default class Hono<E = {}> extends Base<E> implements Foo {
+  #path: string = '/'
+  get!: HandlerInterface<E>
+  constructor(options: Opts = {}) { super() }
+  private hidden(): void {}
+  async *gen(): AsyncGenerator<string> { yield 'x' }
+  request = (input: string): Response => {
+    return this.fetch(input)
+  }
+  get url(): string { return this.#path }
+}
+export interface Opts { strict?: boolean }
+export type Handler<E> = (
+  c: Context<E>
+) => Response
+type Local = string | number
+export const compose = async (mw: Handler[]) => {
+  return mw
+}
+export const VERSION = '1.2'
+const table = {
+  a: 1,
+}
+export enum Color { Red }
+export { helper }
+"#
+    assert same(outline(src, .Ts), r#"2-4 function* add | function add<T extends { x: number }>(p: T, q: { y: 1 }): { z: number }
+5-5 function* helper | function helper(x)
+6-16 class* Hono | class Hono<E = {}> extends Base<E> implements Foo
+9-9 method* constructor | constructor(options: Opts = {})
+10-10 method hidden | private hidden(): void
+11-11 method* gen | async *gen(): AsyncGenerator<string>
+12-14 method* request | request = (input: string): Response
+15-15 method* url | get url(): string
+17-17 interface* Opts | interface Opts
+18-20 type* Handler | type Handler<E> = ( c: Context<E> ) => Response
+21-21 type Local | type Local = string | number
+22-24 function* compose | const compose = async (mw: Handler[])
+25-25 const* VERSION | const VERSION = '1.2'
+26-28 const table | const table
+29-29 enum* Color | enum Color"#)
+}
+
+test "typescript overloads join and references resolve" {
+    let src = r#"import { Context } from 'hono'
+export function on(a: string): void
+export function on(a: number): void
+export function on(a: any) {
+  const local = new Context(a)
+  return use<string>(local)
+}
+const re = /[/'"]+/g.test(x) / 2
+"#
+    assert same(outline(src, .Ts), "2-7 function* on | function on(a: string): void\n8-8 const re | const re = /[/'\"]+/g.test(x) / 2")
+    assert same(links(src, .Ts), "1 import >Context\n1 import >hono\n5 call on>Context\n6 call on>use\n8 call re>test")
+}
+
+test "jsx text and nested templates do not derail scopes" {
+    let src = r#"export const App = () => {
+  return <div title="x">Don't {items.map((i) => <Item key={i} />)} `</div>
+}
+export function after() { return `x ${`y ${deep()}`} z` }
+"#
+    assert same(outline(src, .Ts), "1-3 function* App | const App = ()\n4-4 function* after | function after()")
+}
+
+test "python" {
+    let src = r#"import os.path as p
+from .models import (User, Group as G)
+MAX = 10
+_hidden: int = 3
+
+@decorator
+def top(a: int, b: str = ")") -> Dict[str, int]:
+    """doc
+    def fake(): pass
+    """
+    def inner(): return 1
+    return User(a, name=b)
+
+class Service(Base):
+    x = 1
+
+    async def run(self) -> None:
+        await self.step(G)
+
+    def _private(self): pass
+
+def last(): return top(1)
+"#
+    assert same(outline(src, .Py), r#"3-3 const* MAX | MAX = 10
+4-4 const _hidden | _hidden: int = 3
+7-12 function* top | def top(a: int, b: str = ")") -> Dict[str, int]
+14-20 class* Service | class Service(Base)
+17-18 method* run | async def run(self) -> None
+20-20 method _private | def _private(self)
+22-22 function* last | def last()"#)
+    assert same(links(src, .Py), "1 import >path\n2 import >models\n2 import >User\n2 import >Group\n12 call top>User\n18 call run>step\n22 call last>top\n6 ref >decorator\n7 ref top>Dict\n14 ref Service>Base\n18 ref run>G")
+}
+
+test "go" {
+    let src = r#"package main
+
+import (
+	"fmt"
+	h "net/http"
+)
+
+type (
+	ID int
+	Server struct {
+		mux map[string]struct{}
+	}
+)
+
+type Store interface {
+	Get(id ID) (Server, error)
+}
+
+const Limit = 3
+
+var x, y = 1, 2
+
+func (s *Server) Handle(f func(a int) interface{}) (map[string]struct{}, error) {
+	v := `raw " { `
+	fmt.Println(v, NewServer())
+}
+
+func NewServer() *Server { return &Server{} }
+"#
+    assert same(outline(src, .Go), r#"9-9 type* ID | ID int
+10-12 struct* Server | Server struct
+15-17 interface* Store | type Store interface
+19-19 const* Limit | const Limit = 3
+21-21 const x | var x, y = 1, 2
+23-26 method* Handle | func (s *Server) Handle(f func(a int) interface{}) (map[string]struct{}, error)
+28-28 function* NewServer | func NewServer() *Server"#)
+}
+
+test "rust" {
+    let src = r##"use std::{fmt, collections::HashMap as Map};
+#[derive(Debug)]
+pub struct Point { x: i32 }
+pub struct Unit;
+pub(crate) enum E<'a> { A(&'a str), B = '{' as isize }
+pub trait Shape: Sized {
+    const N: usize;
+    fn area(&self) -> f64;
+}
+impl<T: Clone> fmt::Display for Wrapper<T> where T: Copy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, r#"}"#) }
+}
+impl Point {
+    pub const fn new(x: i32) -> Self { Self { x } }
+    /* outer /* { */ */
+}
+mod tests { fn t() { Point::new(1); collect::<Vec<_>>(); } }
+macro_rules! sq { ($x:expr) => { $x * $x }; }
+pub const LIMIT: usize = 10;
+"##
+    assert same(outline(src, .Rust), r##"3-3 struct* Point | struct Point
+4-4 struct* Unit | struct Unit
+5-5 enum* E | enum E<'a>
+6-9 trait* Shape | trait Shape: Sized
+7-7 const* N | const N: usize
+8-8 method* area | fn area(&self) -> f64
+10-12 impl Wrapper | impl<T: Clone> fmt::Display for Wrapper<T> where T: Copy
+11-11 method fmt | fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result
+13-16 impl Point | impl Point
+14-14 method* new | const fn new(x: i32) -> Self
+17-17 module tests | mod tests
+17-17 function t | fn t()
+18-18 macro* sq | macro_rules! sq
+19-19 const* LIMIT | const LIMIT: usize = 10"##)
+}
+
+test "blood" {
+    let src = r#"namespace demo.app
+
+/// Doc.
+@derive(Copy, Eq)
+pub struct Point { x: i64, y: i64 = 0 }
+priv enum Shape { Dot, Line { a: Point } }
+pub fn Point.sum(p: Point) -> i64 needs { std.sys.Fs } fails { std.Malformed } {
+    let s = "x ${render("}")} {"
+    p.x + helper(p)
+}
+fn helper(p: Point) -> i64 { p.y }
+pub trait Show { fn show(x: Self) -> str }
+impl Show for Point { fn show(x: Point) -> str { "p" } }
+extern service Libc { fn close(fd: i32) -> i32 = "close" }
+const LIMIT: u64 = 3
+test "sum" { assert helper(Point { x: 1 }) == 1 }
+"#
+    assert same(outline(src, .Blood), r#"5-5 struct* Point | struct Point
+6-6 enum Shape | enum Shape
+7-10 method* sum | fn Point.sum(p: Point) -> i64 needs { std.sys.Fs } fails { std.Malformed }
+11-11 function helper | fn helper(p: Point) -> i64
+12-12 trait* Show | trait Show
+12-12 method* show | fn show(x: Self) -> str
+13-13 impl Point | impl Show for Point
+13-13 method show | fn show(x: Point) -> str
+14-14 interface Libc | extern service Libc
+14-14 method close | fn close(fd: i32) -> i32 = "close"
+15-15 const LIMIT | const LIMIT: u64 = 3"#)
+}
+
+test "c family, markdown and sql" {
+    assert same(outline("#include <a.h>\nstruct Node { int v; };\nstatic int add(int a, int b) {\n  return a;\n}\nint proto(int);\n", .C),
+        "2-2 struct* Node | struct Node\n3-5 function add | static int add(int a, int b)")
+    assert same(outline("package a;\npublic class Foo extends Bar {\n  private int x = 1;\n  public String go(int a) throws E {\n    return a;\n  }\n}\n", .Java),
+        "2-7 class* Foo | public class Foo extends Bar\n4-6 method* go | public String go(int a) throws E")
+    assert same(outline("# Title\ntext\n```\n# not\n```\n## Sub part\nend\n", .Markdown), "1-5 heading Title | # Title\n6-7 heading Sub part | ## Sub part")
+    assert same(outline("CREATE TABLE IF NOT EXISTS \"users\" (\n id int);\ncreate unique index ix on users(id);\n", .Sql),
+        "1-1 table users | CREATE TABLE IF NOT EXISTS \"users\" (\n3-3 table ix | create unique index ix on users(id);")
+}
+
+test "malformed input never traps" (seed: u64) {
+    let r = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(12345)
+    let alphabet = "(){}[]<>\"'`/*#$\\\n\n  =:;,.!?@|&r b fn class def import { const x $${ => -> func type 0é"
+    let langs: [Lang; 9] = [.Ts, .Py, .Go, .Rust, .Blood, .C, .Java, .Markdown, .Sql]
+    let p = Parser.new()
+    for round in 0u64..40 {
+        let src: Vec<u8> = []
+        for _ in 0u64..200 {
+            r = r ^ (r << 13)
+            r = r ^ (r >> 7)
+            r = r ^ (r << 17)
+            src.push(alphabet.byte(r % alphabet.len()))
+        }
+        for lang in langs { let _ = p.parse(src, lang, round.to_u32()) }
+    }
+}
