@@ -1,0 +1,6 @@
+Package {
+    name: "bloodmap"
+    version: "0.1.0"
+    entry: "bloodmap.main"
+    deps: [Dep { name: "fuzzy", source: .Blood }, Dep { name: "syntax", source: .Blood }]
+}
