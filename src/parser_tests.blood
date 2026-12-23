@@ -139,7 +139,7 @@ def last(): return top(1)
 17-18 method* run | async def run(self) -> None
 20-20 method _private | def _private(self)
 22-22 function* last | def last()"#)
-    assert same(links(src, .Py), "1 import >path\n2 import >models\n2 import >User\n2 import >Group\n12 call top>User\n18 call run>step\n22 call last>top\n6 ref >decorator\n7 ref top>Dict\n14 ref Service>Base\n18 ref run>G")
+    assert same(links(src, .Py), "1 import >path\n2 import >models\n2 import >User\n2 import >Group\n6 ref >decorator\n12 call top>User\n18 call run>step\n22 call last>top\n7 ref top>Dict\n14 ref Service>Base\n18 ref run>G")
 }
 
 test "go" {
