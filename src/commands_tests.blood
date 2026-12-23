@@ -115,6 +115,11 @@ test "a sync picks up edits, new files, deletions and new ignore rules" {
         std.os.unlink("$root/packages/app/other.go")?
         assert ask(root, "sym", "Brand", PLAIN) == ""
 
+        // The nearest name wins a fuzzy search, whatever the longer ones are.
+        put(root, "packages/app/near.go", "package app\n\nfunc CreateContextProviderFunction() {}\nfunc Context() {}\n")?
+        assert ask(root, "sym", "contxt", PLAIN).starts_with("packages/app/near.go:4-4")
+        std.os.unlink("$root/packages/app/near.go")?
+
         put(root, ".bloodmapignore", "packages/core/\n")?
         assert ask(root, "sym", "UserStore", PLAIN) == ""
 

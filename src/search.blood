@@ -35,7 +35,11 @@ priv fn Search.consider(mut s: Search, d: [u8], mask: u64, rank: f32, at: u64, l
             let class = if i > 0 { INSIDE } else if len > folded.len() { PREFIX } else if std.bytes.eq(name, s.query) { EXACT } else { SAME_LETTERS }
             s.hits.push(Hit { class, score: 0, rank, at, len })
         }
-        .None => if s.m.score_only(folded, name) is .Some(score) { s.hits.push(Hit { class: FUZZY, score, rank, at, len }) }
+        .None => if s.m.score_only(folded, name) is .Some(score) {
+            // Letters the query didn't have count against a name: `contxt` means `Context`, not
+            // `createContextProvider`.
+            s.hits.push(Hit { class: FUZZY, score: score - std.num.min(len - folded.len(), 40).to_i64(), rank, at, len })
+        }
     }
 }
 
