@@ -114,8 +114,12 @@ priv fn run(a: Args, mut o: Out) -> u8
         let (t0, sync) = (std.perf.now_ns(), ix.stats.micros)
         let r = try answer(a, operand, mut ix, mut o)
         if a.time { std.sys.Stdio.eprintln("sync $sync us, answer ${(std.perf.now_ns() - t0) / 1000} us") }
-        // The answer is out before the database is closed, which can take a few milliseconds.
-        if r is .Ok(_) && o.fault is .None { o.flush() }
+        if r is .Ok(found) && o.fault is .None {
+            o.flush()
+            // Closing takes a few milliseconds, spent deleting files the next open recreates. With
+            // nothing written there is nothing to finish, and exiting releases the locks.
+            if found && ix.stats.parsed + ix.stats.removed == 0 { std.os.exit(0) }
+        }
         ix.close()
         if o.fault is .Some(f) { fail f.clone() }
         match r {

@@ -54,10 +54,6 @@ priv fn rows_of(r: bsqlite.RowSet) -> Vec<Row> {
     out
 }
 
-priv fn symbols_named(mut db: bsqlite.Database, name: str) -> Vec<Row> needs { std.sys.Fs } fails { bsqlite.Error } {
-    rows_of(db.query_params("SELECT $COLUMNS FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.name = ?1 ORDER BY s.rank_score DESC", [bsqlite.OwnedVal.text(name)])?)
-}
-
 /// A file's symbols, in line order.
 priv fn symbols_in(mut db: bsqlite.Database, path: str) -> Vec<Row> needs { std.sys.Fs } fails { bsqlite.Error } {
     let id = first_int(db.query_params("SELECT id FROM files WHERE path = ?1", [bsqlite.OwnedVal.text(path)])?) ?? 0
@@ -114,7 +110,7 @@ priv fn belongs_to(mut db: bsqlite.Database, r: Row, outer: str) -> bool needs {
 priv fn resolve(mut db: bsqlite.Database, query: str) -> Vec<Row> needs { std.sys.Fs } fails { bsqlite.Error } {
     let (outer, name) = split_name(query)
     let out: Vec<Row> = []
-    for r in symbols_named(mut db, name)? { if belongs_to(mut db, r, outer)? { out.push(r.clone()) } }
+    for r in rows_named(mut db, [name])? { if belongs_to(mut db, r, outer)? { out.push(r.clone()) } }
     out
 }
 
@@ -135,27 +131,101 @@ pub fn cmd_sym(mut ix: Index, query: str, opt: Options, mut o: Out) -> bool need
     let found: u64 = 0
     // With a filter, many matching names may lie outside it.
     let names = search_names(ix.path, name, if opt.pkg.len() > 0 || outer.len() > 0 { 400 } else { opt.limit })
-    for n in names {
-        if found >= opt.limit { break }
-        for r in symbols_named(mut ix.db, n)? {
+    let from: u64 = 0
+    while from < names.len() && found < opt.limit {
+        let to = std.num.min(from + 20, names.len())
+        for r in rows_named(mut ix.db, names[from..to])? {
             if found >= opt.limit { break }
             if !in_pkg(r.path, opt.pkg) || !belongs_to(mut ix.db, r, outer)? { continue }
             o.symbol(r)
             found += 1
         }
+        from = to
     }
     if o.json { o.b.push_str("]\n") }
     found > 0
+}
+
+/// The symbols with each of `names` in turn.
+priv fn rows_named(mut db: bsqlite.Database, names: [str]) -> Vec<Row> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out: Vec<Row> = []
+    let st = db.prepare("SELECT $COLUMNS FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.name = ?1 ORDER BY s.rank_score DESC")?
+    let r = try step_names(mut st, mut db, names, mut out)
+    finish_statement(move st, mut db)
+    if r is .Err(e) { fail e }
+    out
+}
+
+priv fn step_names(mut st: bsqlite.Statement, mut db: bsqlite.Database, names: [str], mut out: Vec<Row>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    for i in 0..names.len() {
+        st.bind(1, bsqlite.OwnedVal.text(names[i]))?
+        while st.step(mut db)? is .Row {
+            out.push(Row {
+                path: value_text(st.column(0)?), file_id: st.column(1)?.as_i64() ?? 0, name: value_text(st.column(2)?), kind: value_text(st.column(3)?),
+                sig: value_text(st.column(4)?), start: st.column(5)?.as_i64() ?? 0, end: st.column(6)?.as_i64() ?? 0,
+            })
+        }
+        st.reset(mut db)?
+    }
 }
 
 // ---- map ----
 
 priv struct Group { path: str, picks: Vec<Row> }
 
-/// The `want` best exported symbols. The inner query walks the rank index; joined directly, the
-/// planner would sort every symbol.
-priv fn top_rows(mut db: bsqlite.Database, want: u64) -> Vec<Row> needs { std.sys.Fs } fails { bsqlite.Error } {
-    rows_of(db.query("SELECT $COLUMNS FROM (SELECT * FROM symbols WHERE exported = 1 ORDER BY rank_score DESC LIMIT $want) s JOIN files f ON f.id = s.file_id")?)
+/// The symbols chosen for a map so far, and the bytes they will take to print.
+priv struct Picks { groups: Vec<Group>, at: Map<str, u64>, used: u64, bytes: u64, misses: u32, json: bool }
+
+/// Takes `r` if it fits. Returns false once the budget is as good as full.
+priv fn Picks.offer(mut p: Picks, r: Row) -> bool {
+    if r.kind == "heading" || r.kind == "impl" || r.kind == "module" { return true }
+    let known = p.at.lookup(r.path)
+    let cost = if p.json { json_len(r.sig) + 1 } else { r.sig.len() + 2 }
+    if known is .None { cost += if p.json { json_len(r.path) + 26 } else { r.path.len() + 1 } }
+    if p.used + cost > p.bytes {
+        // A shorter one further down may still fit.
+        p.misses += 1
+        return p.misses < 20 && p.used + 20 < p.bytes
+    }
+    p.used += cost
+    match known {
+        .Some(g) => p.groups[g].picks.push(r.clone())
+        .None => { p.at.insert(r.path.clone(), p.groups.len()); p.groups.push(Group { path: r.path.clone(), picks: [r.clone()] }) }
+    }
+    true
+}
+
+/// Offers the repository's exported symbols, best first, until the map is full.
+priv fn offer_all(mut db: bsqlite.Database, mut p: Picks) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let at = db.prepare("SELECT path FROM files WHERE id = ?1")?
+    let r = try offer_pages(mut at, mut db, mut p)
+    finish_statement(move at, mut db)
+    if r is .Err(e) { fail e }
+}
+
+priv fn offer_pages(mut at: bsqlite.Statement, mut db: bsqlite.Database, mut p: Picks) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let paths: Map<i64, str> = Map.new()
+    // Signatures with their share of the path average 12 to 15 tokens, so one page usually does.
+    // The limit has to be there: without one the whole table is sorted.
+    let size = std.num.clamp(p.bytes / 40, 40, 5000)
+    let from: u64 = 0
+    loop {
+        let rows = db.query("SELECT file_id, name, kind, signature, start_line, end_line FROM symbols WHERE exported = 1 ORDER BY rank_score DESC LIMIT $size OFFSET $from")?
+        for i in 0..rows.len() {
+            let id = int_at(rows, i, 0)
+            if !paths.contains(id) {
+                at.bind(1, .Int(id))?
+                if at.step(mut db)? is .Row { paths.insert(id, value_text(at.column(0)?)) }
+                at.reset(mut db)?
+            }
+            let r = Row {
+                path: (paths.lookup(id) ?? "").clone(), file_id: id, name: text_at(rows, i, 1), kind: text_at(rows, i, 2), sig: text_at(rows, i, 3), start: int_at(rows, i, 4), end: int_at(rows, i, 5),
+            }
+            if !p.offer(r) { return }
+        }
+        if rows.len() < size { return }
+        from += size
+    }
 }
 
 /// Every exported symbol under `pkg`, best first.
@@ -187,42 +257,20 @@ priv fn collect_exported(mut st: bsqlite.Statement, mut db: bsqlite.Database, fi
 
 /// The most depended-upon exported signatures, grouped by file, in at most `budget` tokens.
 pub fn cmd_map(mut ix: Index, opt: Options, mut o: Out) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
-    // Signatures average about 15 tokens, paths included; one in eight leaves room for short ones.
-    let want = std.num.clamp(opt.budget / 8, 40, 20_000)
-    let rows = if opt.pkg.len() > 0 { pkg_rows(mut ix.db, opt.pkg)? } else { top_rows(mut ix.db, want)? }
-    let groups: Vec<Group> = []
-    let at: Map<str, u64> = Map.new()
-    let bytes = opt.budget * 4
-    let used: u64 = if o.json { 3 } else { 0 }
-    let misses: u32 = 0
-    for r in rows {
-        if r.kind == "heading" || r.kind == "impl" || r.kind == "module" { continue }
-        let known = at.lookup(r.path)
-        let cost = if o.json { json_len(r.sig) + 1 } else { r.sig.len() + 2 }
-        if known is .None { cost += if o.json { json_len(r.path) + 26 } else { r.path.len() + 1 } }
-        if used + cost > bytes {
-            // A shorter one further down may still fit.
-            misses += 1
-            if misses > 20 { break }
-            continue
-        }
-        used += cost
-        match known {
-            .Some(g) => groups[g].picks.push(r.clone())
-            .None => { at.insert(r.path.clone(), groups.len()); groups.push(Group { path: r.path.clone(), picks: [r.clone()] }) }
-        }
-    }
+    // JSON spends three bytes on the outer brackets and the newline.
+    let p = Picks { groups: [], at: Map.new(), used: if o.json { 3 } else { 0 }, bytes: opt.budget * 4, misses: 0, json: o.json }
+    if opt.pkg.len() > 0 { for r in pkg_rows(mut ix.db, opt.pkg)? { if !p.offer(r) { break } } } else { offer_all(mut ix.db, mut p)? }
     if o.json { o.b.push_byte('[') }
-    for g in 0..groups.len() {
-        groups[g].picks.sort_by({ (a: Row, b: Row) -> Ordering => a.start.cmp(b.start) })
-        if o.json { o.item(); o.str("path", groups[g].path); o.open("symbols") } else { o.b.push_str("${groups[g].path}\n") }
-        for r in groups[g].picks {
+    for g in 0..p.groups.len() {
+        p.groups[g].picks.sort_by({ (a: Row, b: Row) -> Ordering => a.start.cmp(b.start) })
+        if o.json { o.item(); o.str("path", p.groups[g].path); o.open("symbols") } else { o.b.push_str("${p.groups[g].path}\n") }
+        for r in p.groups[g].picks {
             if o.json { if !o.first { o.b.push_byte(',') }; o.first = false; json_string(mut o.b, r.sig) } else { o.b.push_str(" ${r.sig}\n") }
         }
         if o.json { o.close(); o.end() }
     }
     if o.json { o.b.push_str("]\n") }
-    groups.len() > 0
+    p.groups.len() > 0
 }
 
 priv fn json_len(s: str) -> u64 { let b = std.bytes.Bytes.new(); json_string(mut b, s); b.len() }
