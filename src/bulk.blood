@@ -312,13 +312,28 @@ priv struct SymAt { unit: u32, at: u32, rank: f32 }
 /// The symbols in id order: exported ones first, best first. `map` reads from the top of this
 /// order, so its rows sit side by side on a few pages.
 priv fn order_symbols(m: Model) -> Vec<SymAt> {
-    let all: Vec<SymAt> = Vec.with_capacity(m.ranks.len())
-    let keys: Vec<u64> = Vec.with_capacity(m.ranks.len())
-    for u in 0..m.units.len() { for k in 0..m.units[u].syms.len() {
-        let rank = m.ranks[all.len()]
+    // Equal ranks stay in path order. A file's symbols are consecutive within one unit.
+    let first: Vec<SymAt> = Vec.filled(m.tree.files.len(), SymAt { unit: 0, at: 0, rank: 0.0 })
+    let count: Vec<u32> = Vec.filled(m.tree.files.len(), 0u32)
+    let base: Vec<u64> = Vec.with_capacity(m.units.len())
+    let total: u64 = 0
+    for u in 0..m.units.len() {
+        base.push(total)
+        total += m.units[u].syms.len()
+        for k in 0..m.units[u].syms.len() {
+            let f = m.units[u].syms[k].file.to_u64()
+            if count[f] == 0 { first[f] = SymAt { unit: u.to_u32(), at: k.to_u32(), rank: 0.0 } }
+            count[f] += 1
+        }
+    }
+    let all: Vec<SymAt> = Vec.with_capacity(total)
+    let keys: Vec<u64> = Vec.with_capacity(total)
+    for f in 0..count.len() { for k in 0..count[f] {
+        let a = SymAt { at: first[f].at + k, ..first[f] }
+        let rank = m.ranks[base[a.unit.to_u64()] + a.at.to_u64()]
         // Ranks are positive, so their bits order like their values.
-        keys.push((if m.units[u].syms[k].exported { 0u64 } else { 1u64 << 63 }) | ((0x7FFF_FFFF - rank.to_bits().to_u64()) << 32) | all.len())
-        all.push(SymAt { unit: u.to_u32(), at: k.to_u32(), rank })
+        keys.push((if m.sym(a).exported { 0u64 } else { 1u64 << 63 }) | ((0x7FFF_FFFF - rank.to_bits().to_u64()) << 32) | all.len())
+        all.push(SymAt { rank, ..a })
     } }
     std.slice.sort_u64(mut keys)
     let out: Vec<SymAt> = Vec.with_capacity(keys.len())

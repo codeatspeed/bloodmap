@@ -55,6 +55,10 @@ priv fn defs_of(m: Model) -> Defs {
     Defs { start, syms, file }
 }
 
+/// Ranks as integers, in units of 2^-32.
+priv fn fixed(x: f32) -> u64 { (x * 4294967296.0).to_u64() }
+priv fn from_fixed(x: u64) -> f32 { x.to_f32() / 4294967296.0 }
+
 /// A score per symbol, in id order; the average file is worth 1.
 pub fn rank_symbols(m: Model) -> Vec<f32> {
     let defs = defs_of(m)
@@ -81,9 +85,12 @@ pub fn rank_symbols(m: Model) -> Vec<f32> {
 
     let rank: Vec<f32> = Vec.filled(files, 1.0f32)
     let share: Vec<f32> = Vec.filled(files, 0.0f32)
-    let scores: Vec<f32> = Vec.filled(defs.file.len(), 0.0f32)
+    // Links come in whatever order the workers took the files. Sums of integers don't depend on it,
+    // so a repository always gets the same ranks.
+    let sum: Vec<u64> = Vec.filled(files, 0u64)
+    let scores: Vec<u64> = Vec.filled(defs.file.len(), 0u64)
     for round in 0..ROUNDS {
-        for f in 0..files { share[f] = if out[f] > 0.0 { rank[f] * DAMPING / out[f] } else { 0.0 }; rank[f] = 1.0 - DAMPING }
+        for f in 0..files { share[f] = if out[f] > 0.0 { rank[f] * DAMPING / out[f] } else { 0.0 }; sum[f] = 0 }
         let last = round + 1 == ROUNDS
         for i in 0..links.len() {
             let l = links[i]
@@ -96,13 +103,15 @@ pub fn rank_symbols(m: Model) -> Vec<f32> {
             for d in from..to {
                 let s = defs.syms[d].to_u64()
                 let own = defs.file[s] == l.file
-                if !own { rank[defs.file[s].to_u64()] += w }
+                if !own { sum[defs.file[s].to_u64()] += fixed(w) }
                 // Use inside the defining file counts, but far less.
-                if last { scores[s] += if own { w * 0.1 } else { w } }
+                if last { scores[s] += fixed(if own { w * 0.1 } else { w }) }
             }
         }
+        for f in 0..files { rank[f] = 1.0 - DAMPING + from_fixed(sum[f]) }
     }
     // The defining file's own rank separates symbols nobody refers to by name.
-    for s in 0..scores.len() { scores[s] = scores[s] + rank[defs.file[s].to_u64()] * 0.01 }
-    scores
+    let out_scores: Vec<f32> = Vec.with_capacity(scores.len())
+    for s in 0..scores.len() { out_scores.push(from_fixed(scores[s]) + rank[defs.file[s].to_u64()] * 0.01) }
+    out_scores
 }
