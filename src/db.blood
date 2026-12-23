@@ -10,8 +10,7 @@ namespace bloodmap
 
 pub const DIR: str = ".bloodmap"
 /// Bump whenever the schema or what the parser records changes.
-priv const FORMAT: u32 = 1
-priv const MAGIC: u32 = 0x504D_4C42
+pub const FORMAT: u32 = 1
 
 pub enum Fault { Os { what: str, code: i32 }, Sql(bsqlite.Error), Usage(str) }
 
@@ -27,70 +26,7 @@ pub fn Index.close(move ix: Index) needs { std.sys.Fs, std.os.Libc } {
     std.os.close_quiet(move lock)
 }
 
-// ---- sidecars ----
-
-priv fn load_u64(d: [u8], at: u64) -> u64 { std.bytes.load_u32_le(d, at).to_u64() | (std.bytes.load_u32_le(d, at + 4).to_u64() << 32) }
-priv fn load_i64(d: [u8], at: u64) -> i64 { let x = load_u64(d, at); if x == std.u64.MAX { -1 } else { (x & 0x7FFF_FFFF_FFFF_FFFF).to_i64() } }
-
-priv const STAT_HEAD: u64 = 24
-
-/// `churn` counts the files updated in place since the last full build.
-priv fn save_stat(dir: str, t: Tree, churn: u32) needs { std.os.Libc } fails { std.os.Errno } {
-    let b = std.bytes.Bytes.with_capacity(STAT_HEAD + t.watch.len() * 16 + t.files.len() * 28 + t.paths.len())
-    for v in [MAGIC, FORMAT, churn, t.watch.len().to_u32(), t.files.len().to_u32(), t.paths.len().to_u32()] { b.push_u32_le(v) }
-    for i in 0..t.watch.len() {
-        let w = t.watch[i]
-        b.push_u32_le(w.off)
-        b.push_u32_le(w.len)
-        b.push_u64_le(if w.mtime < 0 { std.u64.MAX } else { w.mtime.to_u64() })
-    }
-    for i in 0..t.files.len() {
-        let f = t.files[i]
-        b.push_u32_le(f.off)
-        b.push_u32_le(f.len)
-        b.push_u64_le(if f.mtime < 0 { std.u64.MAX } else { f.mtime.to_u64() })
-        b.push_u64_le(f.size)
-        b.push_u32_le(f.lang.id())
-    }
-    b.push_bytes(t.paths.view_of())
-    replace_file("$dir/stat.bin", b.view_of())?
-}
-
-priv fn replace_file(path: str, d: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
-    let tmp = "$path.tmp"
-    let fd = std.os.open(tmp, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 0o644)?
-    let r = try std.os.write_all(fd, d)
-    std.os.close_quiet(move fd)
-    if r is .Err(e) { fail e }
-    std.os.rename(tmp, path)?
-}
-
-/// The tree as last indexed, or `None` when there is no usable record of one.
-priv fn load_stat(dir: str) -> Option<(Tree, u32)> needs { std.os.Libc } {
-    let b = std.bytes.Bytes.new()
-    let ok = try { std.os.read_file("$dir/stat.bin", mut b)?; true } catch { std.os.Errno { .. } => false }
-    let d = b.view_of()
-    if !ok || d.len() < STAT_HEAD || std.bytes.load_u32_le(d, 0) != MAGIC || std.bytes.load_u32_le(d, 4) != FORMAT { return .None }
-    let (churn, watches, files) = (std.bytes.load_u32_le(d, 8), std.bytes.load_u32_le(d, 12).to_u64(), std.bytes.load_u32_le(d, 16).to_u64())
-    let paths_len = std.bytes.load_u32_le(d, 20).to_u64()
-    let paths_at = STAT_HEAD + watches * 16 + files * 28
-    if d.len() != paths_at + paths_len { return .None }
-    let t = Tree { paths: std.bytes.Bytes.with_capacity(paths_len), files: Vec.with_capacity(files), watch: Vec.with_capacity(watches) }
-    let at = STAT_HEAD
-    for _ in 0..watches {
-        t.watch.push(WatchRec { off: std.bytes.load_u32_le(d, at), len: std.bytes.load_u32_le(d, at + 4), mtime: load_i64(d, at + 8) })
-        at += 16
-    }
-    for _ in 0..files {
-        t.files.push(FileRec {
-            off: std.bytes.load_u32_le(d, at), len: std.bytes.load_u32_le(d, at + 4), mtime: load_i64(d, at + 8), size: load_u64(d, at + 16),
-            lang: lang_from_id(std.bytes.load_u32_le(d, at + 24)),
-        })
-        at += 28
-    }
-    t.paths.push_bytes(d[paths_at..d.len()])
-    .Some((move t, churn))
-}
+// ---- name lists ----
 
 /// One bit per letter or digit present, so a fuzzy search can reject most names without reading them.
 pub fn letter_mask(name: [u8]) -> u64 {
@@ -270,21 +206,26 @@ priv fn is_manifest(path: [u8]) -> bool {
 
 priv fn plan_sync(root: str, dir: str, fd: std.os.DirFd, mut stats: SyncStats) -> Plan
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys } {
-    let saved = load_stat(dir)
+    let saved = load_snapshot(dir)
     if saved is .None { return .Rebuild(walk_root(root, fd)) }
-    let (old, churn) = saved ?? (Tree.new(), 0)
+    let snap = saved ?? Snapshot.empty()
     let since = std.sys.Clock.wall().ns
-    let ch = check_tree(fd, mut old, sync_workers())
-    stats.files = old.files.len()
+    let ch = snap.check(fd, sync_workers())
+    stats.files = snap.files
+    if !ch.set_changed && ch.dirty.len() == 0 { return .Clean }
+    let before = snap.tree()
     if !ch.set_changed {
-        if ch.dirty.len() == 0 { return .Clean }
-        distrust_recent(mut old, since)
-        let after = churn + ch.dirty.len().to_u32()
-        if rebuild_is_cheaper(old.files.len(), ch.dirty.len()) || too_stale(old.files.len(), after) { return .Rebuild(walk_root(root, fd)) }
-        return .Update { tree: old, dirty: ch.dirty, added: false, removed: [], churn: after }
+        let dirty: Vec<u32> = []
+        for d in ch.dirty {
+            before.files[d.file.to_u64()].mtime = d.mtime
+            before.files[d.file.to_u64()].size = d.size
+            dirty.push(d.file)
+        }
+        distrust_recent(mut before, since)
+        let after = snap.churn + dirty.len().to_u32()
+        if rebuild_is_cheaper(before.files.len(), dirty.len()) || too_stale(before.files.len(), after) { return .Rebuild(walk_root(root, fd)) }
+        return .Update { tree: before, dirty, added: false, removed: [], churn: after }
     }
-    // `check_tree` stopped early, and may have updated some of `old`; the saved copy is intact.
-    let before = match load_stat(dir) { .Some((t, _)) => t, .None => Tree.new() }
     let now = walk_root(root, fd)
     stats.files = now.files.len()
     let dirty: Vec<u32> = []
@@ -313,7 +254,7 @@ priv fn plan_sync(root: str, dir: str, fd: std.os.DirFd, mut stats: SyncStats) -
             }
         }
     }
-    let after = churn + dirty.len().to_u32() + removed.len().to_u32()
+    let after = snap.churn + dirty.len().to_u32() + removed.len().to_u32()
     // A new or removed manifest can move other files to another package.
     if manifests || rebuild_is_cheaper(now.files.len(), dirty.len() + removed.len()) || too_stale(now.files.len(), after) { return .Rebuild(now) }
     .Update { tree: now, dirty, added, removed, churn: after }
@@ -337,7 +278,7 @@ priv fn rebuild(dir: str, fd: std.os.DirFd, move t: Tree, mut stats: SyncStats) 
         std.os.unlink_quiet("$dir/index.db-shm")
         std.os.rename("$dir/index.db.tmp", "$dir/index.db")?
         save_names(dir, m)?
-        save_stat(dir, m.tree, 0)?
+        save_snapshot(dir, m.tree, 0)?
     } catch { std.os.Errno { code, .. } => fail Fault.Os { what: "cannot write the index in $dir", code } }
     stats.files = m.tree.files.len()
     stats.parsed = stats.files
@@ -354,7 +295,7 @@ priv fn update(dir: str, fd: std.os.DirFd, mut t: Tree, dirty: Vec<u32>, added: 
     bsqlite.Database.close(move db)
     match r {
         .Err(e) => fail Fault.Sql(e)
-        .Ok(fresh) => try { append_file("$dir/names.new", fresh.view_of())?; save_stat(dir, t, churn)? } catch {
+        .Ok(fresh) => try { append_file("$dir/names.new", fresh.view_of())?; save_snapshot(dir, t, churn)? } catch {
             std.os.Errno { code, .. } => fail Fault.Os { what: "cannot write the index in $dir", code }
         }
     }

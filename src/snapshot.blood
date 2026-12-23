@@ -1,0 +1,183 @@
+/// `stat.bin`: what the source tree looked like when it was indexed, and the check that it still
+/// does. This runs on every command, so it reads the file's bytes in place and builds nothing.
+///
+/// Layout, little-endian: the header, `WatchRec`s, `FileRec`s, then the NUL-terminated paths.
+namespace bloodmap
+
+priv const MAGIC: u32 = 0x504D_4C42
+priv const WATCH_SIZE: u64 = 16
+priv const FILE_SIZE: u64 = 28
+/// Set in a file record when the file is in the same directory as the one before it. The low byte
+/// beside it is the language, the high half the length of the directory's path.
+priv const SAME_DIR: u32 = 0x100
+
+pub fn load_u64(d: [u8], at: u64) -> u64 { std.bytes.load_u32_le(d, at).to_u64() | (std.bytes.load_u32_le(d, at + 4).to_u64() << 32) }
+pub fn load_i64(d: [u8], at: u64) -> i64 { let x = load_u64(d, at); if x == std.u64.MAX { -1 } else { (x & 0x7FFF_FFFF_FFFF_FFFF).to_i64() } }
+
+priv const STAT_HEAD: u64 = 24
+
+/// `churn` counts the files updated in place since the last full build.
+pub fn save_snapshot(dir: str, t: Tree, churn: u32) needs { std.os.Libc } fails { std.os.Errno } {
+    let b = std.bytes.Bytes.with_capacity(STAT_HEAD + t.watch.len() * 16 + t.files.len() * 28 + t.paths.len())
+    for v in [MAGIC, FORMAT, churn, t.watch.len().to_u32(), t.files.len().to_u32(), t.paths.len().to_u32()] { b.push_u32_le(v) }
+    for i in 0..t.watch.len() {
+        let w = t.watch[i]
+        b.push_u32_le(w.off)
+        b.push_u32_le(w.len)
+        b.push_u64_le(if w.mtime < 0 { std.u64.MAX } else { w.mtime.to_u64() })
+    }
+    // A first file at the root counts as following another one there.
+    let last = std.bytes.Bytes.new()
+    for i in 0..t.files.len() {
+        let f = t.files[i]
+        b.push_u32_le(f.off)
+        b.push_u32_le(f.len)
+        b.push_u64_le(if f.mtime < 0 { std.u64.MAX } else { f.mtime.to_u64() })
+        b.push_u64_le(f.size)
+        let path = t.path(i)
+        let dir = dir_of(path)
+        let same = dir.len() == last.len() && std.bytes.eq(dir, last.view_of())
+        if !same { last.clear(); last.push_bytes(dir) }
+        b.push_u32_le(f.lang.id() | (if same { SAME_DIR } else { 0 }) | (dir.len().to_u32() << 16))
+    }
+    b.push_bytes(t.paths.view_of())
+    replace_file("$dir/stat.bin", b.view_of())?
+}
+
+pub fn replace_file(path: str, d: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    let tmp = "$path.tmp"
+    let fd = std.os.open(tmp, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 0o644)?
+    let r = try std.os.write_all(fd, d)
+    std.os.close_quiet(move fd)
+    if r is .Err(e) { fail e }
+    std.os.rename(tmp, path)?
+}
+
+
+pub struct Snapshot { b: std.bytes.Bytes, churn: u32, watches: u64, files: u64, paths_at: u64 }
+
+pub fn Snapshot.empty() -> Snapshot { Snapshot { b: std.bytes.Bytes.new(), churn: 0, watches: 0, files: 0, paths_at: 0 } }
+
+/// The saved snapshot, or `None` when there is no usable one.
+pub fn load_snapshot(dir: str) -> Option<Snapshot> needs { std.os.Libc } {
+    let b = std.bytes.Bytes.new()
+    let ok = try { std.os.read_file("$dir/stat.bin", mut b)?; true } catch { std.os.Errno { .. } => false }
+    if !ok || b.len() < STAT_HEAD { return .None }
+    let head: [u32; 6] = [0u32; 6]
+    for i in 0u64..6 { head[i] = std.bytes.load_u32_le(b.view_of(), i * 4) }
+    let (watches, files) = (head[3].to_u64(), head[4].to_u64())
+    let paths_at = STAT_HEAD + watches * WATCH_SIZE + files * FILE_SIZE
+    if head[0] != MAGIC || head[1] != FORMAT || b.len() != paths_at + head[5].to_u64() { return .None }
+    .Some(Snapshot { b, churn: head[2], watches, files, paths_at })
+}
+
+priv fn Snapshot.watch(s: Snapshot, i: u64) -> WatchRec {
+    let (d, at) = (s.b.view_of(), STAT_HEAD + i * WATCH_SIZE)
+    WatchRec { off: std.bytes.load_u32_le(d, at), len: std.bytes.load_u32_le(d, at + 4), mtime: load_i64(d, at + 8) }
+}
+
+priv fn Snapshot.file(s: Snapshot, i: u64) -> FileRec {
+    let (d, at) = (s.b.view_of(), STAT_HEAD + s.watches * WATCH_SIZE + i * FILE_SIZE)
+    FileRec {
+        off: std.bytes.load_u32_le(d, at), len: std.bytes.load_u32_le(d, at + 4), mtime: load_i64(d, at + 8), size: load_u64(d, at + 16),
+        lang: lang_from_id(std.bytes.load_u32_le(d, at + 24) & 0xFF),
+    }
+}
+
+pub fn Snapshot.tree(s: Snapshot) -> Tree {
+    let t = Tree { paths: std.bytes.Bytes.with_capacity(s.b.len() - s.paths_at), files: Vec.with_capacity(s.files), watch: Vec.with_capacity(s.watches) }
+    for i in 0..s.watches { t.watch.push(s.watch(i)) }
+    for i in 0..s.files { t.files.push(s.file(i)) }
+    t.paths.push_bytes(s.b.view_range(s.paths_at, s.b.len()))
+    t
+}
+
+/// A file whose time or size differs from the snapshot, with what they are now.
+@derive(Copy)
+pub struct Dirty { file: u32, mtime: i64, size: u64 }
+
+/// `set_changed` means files may have come or gone, which only a walk can tell; `dirty` is then
+/// incomplete.
+pub struct Changes { set_changed: bool, dirty: Vec<Dirty> }
+
+/// Files `from..to` share a directory whose path is `dir_len` bytes long.
+@derive(Copy)
+priv struct DirRun { from: u32, to: u32, dir_len: u32 }
+
+/// Compares the snapshot with the disk.
+///
+/// Files are checked a directory at a time, relative to that directory: resolving every full path
+/// from the root makes all threads fight over the same few directory entries in the kernel.
+pub fn Snapshot.check(s: Snapshot, root: std.os.DirFd, workers: u64) -> Changes needs { std.os.Libc, std.tasks.Tasks } {
+    let groups = s.groups()
+    let batches = (s.watches + 15) / 16
+    let next = std.sync.Atomic.new<u64>(0)
+    let stop = std.sync.Atomic.new<bool>(false)
+    let parts = std.tasks.run_workers<Vec<Dirty>>(std.num.min(workers, (s.watches + s.files) / 256 + 1), { (_w: u64) -> Vec<Dirty> =>
+        let out: Vec<Dirty> = []
+        loop {
+            let i = next.fetch_add(1, .Relaxed)
+            if i >= batches + groups.len() || stop.load(.Relaxed) { break }
+            let same = if i < batches { s.check_watches(root, i * 16, std.num.min(i * 16 + 16, s.watches)) } else { s.check_group(root, groups[i - batches], mut out) }
+            if !same { stop.store(true, .Relaxed) }
+        }
+        out
+    })
+    let _ = std.sync.Atomic.into_inner<u64>(move next)
+    let set_changed = std.sync.Atomic.into_inner<bool>(move stop)
+    let dirty: Vec<Dirty> = []
+    for part in parts { for d in part { dirty.push(d) } }
+    dirty.sort_by({ (a: Dirty, b: Dirty) -> Ordering => a.file.cmp(b.file) })
+    Changes { set_changed, dirty }
+}
+
+priv fn Snapshot.groups(s: Snapshot) -> Vec<DirRun> {
+    let out: Vec<DirRun> = []
+    let d = s.b.view_of()
+    let from: u64 = 0
+    for i in 1..s.files + 1 {
+        let at = STAT_HEAD + s.watches * WATCH_SIZE + i * FILE_SIZE + 24
+        if i < s.files && (std.bytes.load_u32_le(d, at) & SAME_DIR) != 0 && i - from < 128 { continue }
+        if from < s.files { out.push(DirRun { from: from.to_u32(), to: i.to_u32(), dir_len: std.bytes.load_u32_le(d, STAT_HEAD + s.watches * WATCH_SIZE + from * FILE_SIZE + 24) >> 16 }) }
+        from = i
+    }
+    out
+}
+
+priv fn Snapshot.check_watches(s: Snapshot, root: std.os.DirFd, from: u64, to: u64) -> bool needs { std.os.Libc } {
+    let st = std.sys.zero_stat()
+    for i in from..to {
+        let w = s.watch(i)
+        let ok = try {
+            // The root itself has an empty path.
+            if w.len == 0 { st = root.borrow().fstat()? } else { root.fstatat_in(s.b, s.paths_at + w.off.to_u64(), w.len.to_u64(), mut st, 0)? }
+            mtime_of(st) == w.mtime
+        } catch { std.os.Errno { .. } => false }
+        if !ok { return false }
+    }
+    true
+}
+
+/// Checks one group's files. Returns false if one has gone.
+priv fn Snapshot.check_group(s: Snapshot, root: std.os.DirFd, g: DirRun, mut out: Vec<Dirty>) -> bool needs { std.os.Libc } {
+    // Opening the directory costs about as much as two full-path lookups.
+    if g.dir_len == 0 || g.to - g.from < 3 { return s.check_files(root, g, 0, mut out) }
+    let first = s.file(g.from.to_u64())
+    let dir = try { root.open_dir_at_bytes(s.b.view_range(s.paths_at + first.off.to_u64(), s.paths_at + first.off.to_u64() + g.dir_len.to_u64()))? } catch { std.os.Errno { .. } => return false }
+    let ok = s.check_files(dir, g, g.dir_len.to_u64() + 1, mut out)
+    std.os.DirFd.close_quiet(move dir)
+    ok
+}
+
+/// `skip` bytes of each path are already resolved by `dir`.
+priv fn Snapshot.check_files(s: Snapshot, dir: std.os.DirFd, g: DirRun, skip: u64, mut out: Vec<Dirty>) -> bool needs { std.os.Libc } {
+    let st = std.sys.zero_stat()
+    for i in g.from..g.to {
+        let f = s.file(i.to_u64())
+        let ok = try { dir.fstatat_in(s.b, s.paths_at + f.off.to_u64() + skip, f.len.to_u64() - skip, mut st, std.os.AT_SYMLINK_NOFOLLOW)?; true } catch { std.os.Errno { .. } => false }
+        if !ok { return false }
+        let (mtime, size) = (mtime_of(st), std.sys.stat_size(st).to_u64())
+        if mtime != f.mtime || size != f.size { out.push(Dirty { file: i, mtime, size }) }
+    }
+    true
+}

@@ -15,13 +15,14 @@ priv const HELP: str = r#"bloodmap: structural codebase index for AI agents. Syn
 
   --json          structured output, on every command
   --root <dir>    repository root (default: found from the current directory)
+  --time          print how long the sync and the answer took, on stderr
   --version, --help
 
 Exit status: 0 found, 1 nothing found, 2 error. Ignored: .gitignore, .bloodmapignore,
 hidden files, and node_modules, target, dist, build, vendor.
 "#
 
-priv struct Args { command: str, operands: Vec<str>, root: str, force: bool, agent: bool, opt: Options, limit_set: bool }
+priv struct Args { command: str, operands: Vec<str>, root: str, force: bool, agent: bool, opt: Options, limit_set: bool, time: bool }
 
 priv fn number(flag: str, v: str) -> u64 fails { Fault } {
     let n = std.num.parse_u64(v) ?? 0
@@ -30,7 +31,7 @@ priv fn number(flag: str, v: str) -> u64 fails { Fault } {
 }
 
 pub fn parse_args(argv: [str]) -> Args fails { Fault } {
-    let a = Args { command: "", operands: [], root: "", force: false, agent: false, limit_set: false, opt: Options { json: false, pkg: "", limit: 20, budget: 4000, staged: false } }
+    let a = Args { command: "", operands: [], root: "", force: false, agent: false, limit_set: false, time: false, opt: Options { json: false, pkg: "", limit: 20, budget: 4000, staged: false } }
     let i: u64 = 0
     let plain = false
     while i < argv.len() {
@@ -56,6 +57,7 @@ pub fn parse_args(argv: [str]) -> Args fails { Fault } {
             "--staged" | "--cached" => a.opt.staged = true
             "--force" => a.force = true
             "--agent" => a.agent = true
+            "--time" => a.time = true
             "--budget" => a.opt.budget = number(flag, value)?
             "--limit" => { a.opt.limit = number(flag, value)?; a.limit_set = true }
             "--pkg" => a.opt.pkg = clean_path(value)
@@ -109,7 +111,9 @@ priv fn run(a: Args, mut o: Out) -> u8
     loop {
         let ix = open_index(root, force)?
         let mark = o.b.len()
+        let (t0, sync) = (std.perf.now_ns(), ix.stats.micros)
         let r = try answer(a, operand, mut ix, mut o)
+        if a.time { std.sys.Stdio.eprintln("sync $sync us, answer ${(std.perf.now_ns() - t0) / 1000} us") }
         ix.close()
         if o.fault is .Some(f) { fail f.clone() }
         match r {

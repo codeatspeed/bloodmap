@@ -42,9 +42,8 @@ pub struct Row { path: str, file_id: i64, name: str, kind: str, sig: str, start:
 
 priv const COLUMNS: str = "f.path, s.file_id, s.name, s.kind, s.signature, s.start_line, s.end_line"
 
-priv fn text_at(r: bsqlite.RowSet, row: u64, col: u64) -> str {
-    match r.cell(row, col) { .Some(v) => match v { .Text(t) => std.text.from_utf8_lossy(t.view_of()), _ => "" }, .None => "" }
-}
+priv fn value_text(v: bsqlite.OwnedVal) -> str { match v { .Text(t) => std.text.from_utf8_lossy(t.view_of()), _ => "" } }
+priv fn text_at(r: bsqlite.RowSet, row: u64, col: u64) -> str { match r.cell(row, col) { .Some(v) => value_text(v), .None => "" } }
 priv fn int_at(r: bsqlite.RowSet, row: u64, col: u64) -> i64 { match r.cell(row, col) { .Some(v) => v.as_i64() ?? 0, .None => 0 } }
 
 priv fn rows_of(r: bsqlite.RowSet) -> Vec<Row> {
@@ -57,6 +56,12 @@ priv fn rows_of(r: bsqlite.RowSet) -> Vec<Row> {
 
 priv fn symbols_named(mut db: bsqlite.Database, name: str) -> Vec<Row> needs { std.sys.Fs } fails { bsqlite.Error } {
     rows_of(db.query_params("SELECT $COLUMNS FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.name = ?1 ORDER BY s.rank_score DESC", [bsqlite.OwnedVal.text(name)])?)
+}
+
+/// A file's symbols, in line order.
+priv fn symbols_in(mut db: bsqlite.Database, path: str) -> Vec<Row> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let id = first_int(db.query_params("SELECT id FROM files WHERE path = ?1", [bsqlite.OwnedVal.text(path)])?) ?? 0
+    rows_of(db.query_params("SELECT $COLUMNS FROM (SELECT * FROM symbols WHERE file_id = ?1) s JOIN files f ON f.id = s.file_id ORDER BY s.start_line", [.Int(id)])?)
 }
 
 /// Whether `path` is `pkg` or under it. An empty `pkg` holds everything.
@@ -147,17 +152,44 @@ pub fn cmd_sym(mut ix: Index, query: str, opt: Options, mut o: Out) -> bool need
 
 priv struct Group { path: str, picks: Vec<Row> }
 
+/// The `want` best exported symbols. The inner query walks the rank index; joined directly, the
+/// planner would sort every symbol.
+priv fn top_rows(mut db: bsqlite.Database, want: u64) -> Vec<Row> needs { std.sys.Fs } fails { bsqlite.Error } {
+    rows_of(db.query("SELECT $COLUMNS FROM (SELECT * FROM symbols WHERE exported = 1 ORDER BY rank_score DESC LIMIT $want) s JOIN files f ON f.id = s.file_id")?)
+}
+
+/// Every exported symbol under `pkg`, best first.
+priv fn pkg_rows(mut db: bsqlite.Database, pkg: str) -> Vec<Row> needs { std.sys.Fs } fails { bsqlite.Error } {
+    // Paths under `pkg/` sort between `pkg/` and `pkg0`.
+    let files = db.query_params("SELECT id, path FROM files WHERE path >= ?1 AND path < ?2", [bsqlite.OwnedVal.text("$pkg/"), bsqlite.OwnedVal.text("${pkg}0")])?
+    let ranked: Vec<(f64, Row)> = []
+    let st = db.prepare("SELECT name, kind, signature, start_line, end_line, rank_score FROM symbols WHERE file_id = ?1 AND exported = 1")?
+    let r = try collect_exported(mut st, mut db, files, mut ranked)
+    finish_statement(move st, mut db)
+    if r is .Err(e) { fail e }
+    ranked.sort_by({ (a: (f64, Row), b: (f64, Row)) -> Ordering => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } })
+    let out: Vec<Row> = Vec.with_capacity(ranked.len())
+    for p in ranked { out.push(p.1.clone()) }
+    out
+}
+
+priv fn collect_exported(mut st: bsqlite.Statement, mut db: bsqlite.Database, files: bsqlite.RowSet, mut out: Vec<(f64, Row)>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    for i in 0..files.len() {
+        let (id, path) = (int_at(files, i, 0), text_at(files, i, 1))
+        st.bind(1, .Int(id))?
+        while st.step(mut db)? is .Row {
+            let row = Row { path: path.clone(), file_id: id, name: "", kind: value_text(st.column(1)?), sig: value_text(st.column(2)?), start: st.column(3)?.as_i64() ?? 0, end: st.column(4)?.as_i64() ?? 0 }
+            out.push((st.column(5)?.as_f64() ?? 0.0, row))
+        }
+        st.reset(mut db)?
+    }
+}
+
 /// The most depended-upon exported signatures, grouped by file, in at most `budget` tokens.
 pub fn cmd_map(mut ix: Index, opt: Options, mut o: Out) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
-    // A signature line costs at least five tokens or so.
-    let want = std.num.clamp(opt.budget / 5, 20, 20_000)
-    let rows = if opt.pkg.len() > 0 {
-        // Paths under `pkg/` sort between `pkg/` and `pkg0`.
-        rows_of(ix.db.query_params("SELECT $COLUMNS FROM files f JOIN symbols s ON s.file_id = f.id WHERE f.path >= ?1 AND f.path < ?2 AND s.exported = 1 ORDER BY s.rank_score DESC LIMIT $want",
-            [bsqlite.OwnedVal.text("${opt.pkg}/"), bsqlite.OwnedVal.text("${opt.pkg}0")])?)
-    } else {
-        rows_of(ix.db.query("SELECT $COLUMNS FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.exported = 1 ORDER BY s.rank_score DESC LIMIT $want")?)
-    }
+    // Signatures average about 15 tokens, paths included; one in eight leaves room for short ones.
+    let want = std.num.clamp(opt.budget / 8, 40, 20_000)
+    let rows = if opt.pkg.len() > 0 { pkg_rows(mut ix.db, opt.pkg)? } else { top_rows(mut ix.db, want)? }
     let groups: Vec<Group> = []
     let at: Map<str, u64> = Map.new()
     let bytes = opt.budget * 4
@@ -430,7 +462,7 @@ pub fn cmd_diff_ctx(mut ix: Index, opt: Options, mut o: Out) -> bool needs { std
         if !in_pkg(h.path, opt.pkg) { continue }
         if h.path != path {
             path = h.path.clone()
-            rows = rows_of(ix.db.query_params("SELECT $COLUMNS FROM files f JOIN symbols s ON s.file_id = f.id WHERE f.path = ?1 ORDER BY s.start_line", [bsqlite.OwnedVal.text(path)])?)
+            rows = symbols_in(mut ix.db, path)?
         }
         let to = if h.count == 0 { h.start } else { h.start + h.count - 1 }
         let any = false

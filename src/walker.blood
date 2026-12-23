@@ -204,66 +204,11 @@ pub fn path_prefix(p: [u8]) -> u64 {
     x
 }
 
-/// What a stat of every recorded path found.
-pub struct Changes { set_changed: bool, dirty: Vec<u32> }
-
-/// Compares the tree with the disk without listing a directory. `dirty` holds the indexes of files
-/// whose time or size differ, with `t` updated to match; `set_changed` means files may have come
-/// or gone and only a walk can tell.
-pub fn check_tree(root: std.os.DirFd, mut t: Tree, workers: u64) -> Changes needs { std.os.Libc, std.tasks.Tasks } {
-    let total = t.watch.len() + t.files.len()
-    let next = std.sync.Atomic.new<u64>(0)
-    let stop = std.sync.Atomic.new<bool>(false)
-    let found = std.tasks.run_workers<Vec<(u32, i64, u64)>>(std.num.min(workers, total / 256 + 1), { (_w: u64) -> Vec<(u32, i64, u64)> =>
-        check_worker(root, t, next, stop, total)
-    })
-    let _ = std.sync.Atomic.into_inner<u64>(move next)
-    let set_changed = std.sync.Atomic.into_inner<bool>(move stop)
-    let dirty: Vec<u32> = []
-    for part in found {
-        for d in part {
-            t.files[d.0.to_u64()].mtime = d.1
-            t.files[d.0.to_u64()].size = d.2
-            dirty.push(d.0)
-        }
-    }
-    dirty.sort()
-    Changes { set_changed, dirty }
-}
-
-priv fn check_worker(root: std.os.DirFd, t: Tree, next: std.sync.Atomic<u64>, stop: std.sync.Atomic<bool>, total: u64) -> Vec<(u32, i64, u64)> needs { std.os.Libc } {
-    let out: Vec<(u32, i64, u64)> = []
-    let st = std.sys.zero_stat()
-    let watches = t.watch.len()
-    loop {
-        let from = next.fetch_add(128, .Relaxed)
-        if from >= total || stop.load(.Relaxed) { break }
-        for i in from..std.num.min(from + 128, total) {
-            if i < watches {
-                let w = t.watch[i]
-                let ok = try {
-                    // The root itself has an empty path.
-                    if w.len == 0 { st = root.borrow().fstat()? } else { root.fstatat_in(t.paths, w.off.to_u64(), w.len.to_u64(), mut st, 0)? }
-                    mtime_of(st) == w.mtime
-                } catch { std.os.Errno { .. } => false }
-                if !ok { stop.store(true, .Relaxed); break }
-            } else {
-                let f = t.files[i - watches]
-                let ok = try { root.fstatat_in(t.paths, f.off.to_u64(), f.len.to_u64(), mut st, std.os.AT_SYMLINK_NOFOLLOW)?; true } catch { std.os.Errno { .. } => false }
-                if !ok { stop.store(true, .Relaxed); break }
-                let (mtime, size) = (mtime_of(st), std.sys.stat_size(st).to_u64())
-                if mtime != f.mtime || size != f.size { out.push(((i - watches).to_u32(), mtime, size)) }
-            }
-        }
-    }
-    out
-}
-
 // ---- workspace packages ----
 
-priv const MANIFESTS: [str; 5] = ["package.json", "Cargo.toml", "go.mod", "pyproject.toml", "package.blood"]
+pub const MANIFESTS: [str; 5] = ["package.json", "Cargo.toml", "go.mod", "pyproject.toml", "package.blood"]
 
-priv fn dir_of(p: [u8]) -> [u8] from { p } { match std.bytes.rfind_byte(p, '/') { .Some(i) => p[0..i], .None => p[0..0] } }
+pub fn dir_of(p: [u8]) -> [u8] from { p } { match std.bytes.rfind_byte(p, '/') { .Some(i) => p[0..i], .None => p[0..0] } }
 
 /// The package directory of every file: the nearest directory above it with a manifest, or `.`.
 /// Returns the distinct directories and, per file, an index into them.
