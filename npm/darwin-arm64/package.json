@@ -1,0 +1,15 @@
+{
+  "name": "@bloodmap/darwin-arm64",
+  "version": "0.1.0",
+  "description": "The bloodmap binary for macOS on Apple silicon.",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "bin/bloodmap"
+  ],
+  "preferUnplugged": true
+}

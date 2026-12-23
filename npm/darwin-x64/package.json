@@ -1,0 +1,15 @@
+{
+  "name": "@bloodmap/darwin-x64",
+  "version": "0.1.0",
+  "description": "The bloodmap binary for macOS on Intel.",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin/bloodmap"
+  ],
+  "preferUnplugged": true
+}

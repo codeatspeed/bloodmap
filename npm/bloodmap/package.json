@@ -1,0 +1,28 @@
+{
+  "name": "bloodmap",
+  "version": "0.1.0",
+  "description": "Structural codebase index for AI agents: symbols, references and a ranked map, with no daemon.",
+  "bin": {
+    "bloodmap": "bin/bloodmap.js"
+  },
+  "files": [
+    "bin/bloodmap.js"
+  ],
+  "engines": {
+    "node": ">=16"
+  },
+  "keywords": [
+    "codebase",
+    "index",
+    "symbols",
+    "ai",
+    "agents",
+    "cli"
+  ],
+  "optionalDependencies": {
+    "@bloodmap/linux-x64": "0.1.0",
+    "@bloodmap/linux-arm64": "0.1.0",
+    "@bloodmap/darwin-arm64": "0.1.0",
+    "@bloodmap/darwin-x64": "0.1.0"
+  }
+}

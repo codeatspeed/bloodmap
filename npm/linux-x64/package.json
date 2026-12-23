@@ -1,0 +1,15 @@
+{
+  "name": "@bloodmap/linux-x64",
+  "version": "0.1.0",
+  "description": "The bloodmap binary for Linux x86-64.",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin/bloodmap"
+  ],
+  "preferUnplugged": true
+}
