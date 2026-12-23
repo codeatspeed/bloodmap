@@ -42,6 +42,9 @@ pub struct Unit { names: Names, syms: Vec<Sym>, edges: Vec<Edge>, sigs: std.byte
 /// The signature text of `s`.
 pub fn Unit.sig(u: Unit, s: Sym) -> [u8] { u.sigs.view_range(s.sig_off.to_u64(), s.sig_off.to_u64() + s.sig_len.to_u64()) }
 
+/// The name of the symbol `e` is inside, or nothing at file level.
+pub fn Unit.source_name(u: Unit, e: Edge) -> [u8] { if e.src == NONE { b"" } else { u.names.text(u.syms[e.src.to_u64()].name) } }
+
 pub fn Unit.new() -> Unit { Unit { names: Names.new(), syms: [], edges: [], sigs: std.bytes.Bytes.new() } }
 
 // Per-file facts about a name, used to decide which bare identifiers are worth a `ref` edge.

@@ -114,6 +114,8 @@ priv fn run(a: Args, mut o: Out) -> u8
         let (t0, sync) = (std.perf.now_ns(), ix.stats.micros)
         let r = try answer(a, operand, mut ix, mut o)
         if a.time { std.sys.Stdio.eprintln("sync $sync us, answer ${(std.perf.now_ns() - t0) / 1000} us") }
+        // The answer is out before the database is closed, which can take a few milliseconds.
+        if r is .Ok(_) && o.fault is .None { o.flush() }
         ix.close()
         if o.fault is .Some(f) { fail f.clone() }
         match r {
@@ -169,14 +171,19 @@ priv fn start() -> u8 needs { std.sys.Fs, std.sys.FsSys, std.sys.Env, std.sys.Cl
             match r {
                 .Err(e) => { std.sys.Stdio.eprintln("bloodmap: ${fault_text(e)}"); 2 }
                 .Ok(code) => {
-                    // A reader that stops early, such as `head`, is not an error.
-                    let _ = try std.sys.Stdio.write_out_or_broken_pipe(o.b.view_of())
+                    o.flush()
                     if code == 1 && !a.opt.json { std.sys.Stdio.eprintln(nothing_found(a)) }
                     code
                 }
             }
         }
     }
+}
+
+/// Prints what has been gathered so far. A reader that stops early, such as `head`, is not an error.
+priv fn Out.flush(mut o: Out) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out_or_broken_pipe(o.b.view_of())
+    o.b.clear()
 }
 
 priv fn nothing_found(a: Args) -> str {
