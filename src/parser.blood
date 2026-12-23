@@ -233,13 +233,28 @@ priv fn Parser.find_body(p: Parser, from: u64, to: u64) -> Head {
 
 // ---- output ----
 
-/// Appends `d[from..to]` to the signatures with every run of whitespace collapsed to one space.
+/// Appends `d[from..to]` to the signatures with comments dropped and every run of whitespace
+/// collapsed to one space.
 priv fn Parser.push_sig(mut p: Parser, d: [u8], from: u64, to: u64) -> (u32, u16) {
     let off = p.unit.sigs.len()
     let space = false
+    let quote: u8 = 0
     let i = from
     while i < to && p.unit.sigs.len() - off < MAX_SIG {
         let c = d[i]
+        // Rust lifetimes make `'` ambiguous, and no signature needs it to hide a comment.
+        if quote == 0 && (c == '"' || c == '`') { quote = c } else if c == quote { quote = 0 }
+        if quote == 0 && i + 1 < to {
+            let line = (c == '/' && d[i + 1] == '/') || (c == '#' && p.mask == M_PY)
+            let block = c == '/' && d[i + 1] == '*'
+            if line || block {
+                i += 2
+                while i < to && !(line && d[i] == '\n') && !(block && d[i] == '/' && d[i - 1] == '*') { i += 1 }
+                i += 1
+                space = true
+                continue
+            }
+        }
         if c == ' ' || c == '\n' || c == '\t' || c == '\r' { space = true }
         else {
             if space && p.unit.sigs.len() > off { p.unit.sigs.push_byte(' ') }

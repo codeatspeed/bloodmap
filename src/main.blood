@@ -147,7 +147,7 @@ priv fn answer(a: Args, operand: str, mut ix: Index, mut o: Out) -> bool needs {
     }
 }
 
-priv fn fault_text(f: Fault) -> str {
+pub fn fault_text(f: Fault) -> str {
     match f {
         .Os { what, code } => "$what: ${std.os.Errno { code }.message()}"
         .Sql(e) => "index error: ${bsqlite.error_text(e)}"

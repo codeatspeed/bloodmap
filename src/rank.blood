@@ -17,7 +17,13 @@ priv const COMMON: [str; 74] = [
 
 /// One use of a name by a file, however many times the file uses it.
 @derive(Copy)
-priv struct Link { file: u32, name: u32 }
+priv struct Link { file: u32, name: u32, weight: f32 }
+
+/// In TypeScript and Python a name from another file has to be imported. One that was not is
+/// probably a method or a global, such as `Response`, and only weak evidence for a definition here.
+priv fn use_weight(kind: EdgeKind, lang: Lang) -> f32 {
+    if kind != .Import && (lang == .Ts || lang == .Js || lang == .Py) { 0.15 } else { 1.0 }
+}
 
 /// Every name's definitions: `syms[start[n]..start[n + 1]]` are the symbols called `n`.
 priv struct Defs { start: Vec<u32>, syms: Vec<u32>, file: Vec<u32> }
@@ -60,22 +66,24 @@ pub fn rank_symbols(m: Model) -> Vec<f32> {
     }
     // A file's links are consecutive because one worker reads a whole file.
     let links: Vec<Link> = []
-    let out: Vec<u32> = Vec.filled(files, 0u32)
+    let out: Vec<f32> = Vec.filled(files, 0.0f32)
     let seen: Vec<u32> = Vec.filled(m.names.len(), NONE)
     for u in 0..m.units.len() { for k in 0..m.units[u].edges.len() {
         let e = m.units[u].edges[k]
         let n = e.dst.to_u64()
         if seen[n] == e.file || common[n] || defs.start[n] == defs.start[n + 1] { continue }
         seen[n] = e.file
-        links.push(Link { file: e.file, name: e.dst })
-        out[e.file.to_u64()] += 1
+        // Imports come before uses, so the first edge says whether the name was imported.
+        let weight = use_weight(e.kind, m.tree.files[e.file.to_u64()].lang)
+        links.push(Link { file: e.file, name: e.dst, weight })
+        out[e.file.to_u64()] += weight
     } }
 
     let rank: Vec<f32> = Vec.filled(files, 1.0f32)
     let share: Vec<f32> = Vec.filled(files, 0.0f32)
     let scores: Vec<f32> = Vec.filled(defs.file.len(), 0.0f32)
     for round in 0..ROUNDS {
-        for f in 0..files { share[f] = if out[f] > 0 { rank[f] * DAMPING / out[f].to_f32() } else { 0.0 }; rank[f] = 1.0 - DAMPING }
+        for f in 0..files { share[f] = if out[f] > 0.0 { rank[f] * DAMPING / out[f] } else { 0.0 }; rank[f] = 1.0 - DAMPING }
         let last = round + 1 == ROUNDS
         for i in 0..links.len() {
             let l = links[i]
@@ -83,7 +91,7 @@ pub fn rank_symbols(m: Model) -> Vec<f32> {
             let to = defs.start[l.name.to_u64() + 1].to_u64()
             // A name with many definitions is weak evidence for any one of them.
             let count = (to - from).to_f32()
-            let w = share[l.file.to_u64()] / (if count > 4.0 { count * count / 4.0 } else { count })
+            let w = share[l.file.to_u64()] * l.weight / (if count > 4.0 { count * count / 4.0 } else { count })
             if count > 64.0 { continue }
             for d in from..to {
                 let s = defs.syms[d].to_u64()

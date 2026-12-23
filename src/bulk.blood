@@ -8,8 +8,6 @@
 namespace bloodmap
 
 priv const PAGE: u64 = 4096
-/// Pages are handed to a tree in runs of this many, so that trees can grow side by side.
-priv const RUN: u32 = 16
 
 priv const LEAF_TABLE: u8 = 0x0D
 priv const LEAF_INDEX: u8 = 0x0A
@@ -115,12 +113,13 @@ priv struct Level { cells: std.bytes.Bytes, offs: Vec<u32> }
 /// A b-tree growing from its leaves up. `levels[0]` is the leaf being filled.
 priv struct Btree { index: bool, levels: Vec<Level>, cell: std.bytes.Bytes, sink: Sink, last_key: u64 }
 
-priv struct Dest { fd: std.os.Fd, next: std.sync.Atomic<u32> }
+/// Pages are handed to a tree in runs of `run`, so that trees can grow side by side.
+priv struct Dest { fd: std.os.Fd, next: std.sync.Atomic<u32>, run: u32 }
 
-priv fn Btree.new(index: bool) -> Btree {
+priv fn Btree.new(index: bool, run: u32) -> Btree {
     Btree {
         index, levels: [Level { cells: std.bytes.Bytes.with_capacity(PAGE), offs: [] }], cell: std.bytes.Bytes.with_capacity(PAGE),
-        sink: Sink { buf: std.bytes.Bytes.with_capacity(PAGE * RUN.to_u64()), first: 0, used: RUN }, last_key: 0,
+        sink: Sink { buf: std.bytes.Bytes.with_capacity(PAGE * run.to_u64()), first: 0, used: run }, last_key: 0,
     }
 }
 
@@ -136,9 +135,9 @@ priv fn pwrite_all(fd: std.os.Fd, d: [u8], at: u64) needs { std.os.Libc } fails 
 
 /// Writes the first `n` cells of `lv` as a page of type `kind` and returns its number.
 priv fn Sink.page(mut s: Sink, to: Dest, lv: Level, n: u64, kind: u8, right: u32) -> u32 needs { std.os.Libc } fails { std.os.Errno } {
-    if s.used == RUN {
+    if s.used == to.run {
         if s.buf.len() > 0 { s.flush(to)? }
-        s.first = to.next.fetch_add(RUN, .Relaxed)
+        s.first = to.next.fetch_add(to.run, .Relaxed)
         s.used = 0
     }
     let id = s.first + s.used
@@ -267,7 +266,7 @@ priv fn Btree.finish(mut t: Btree, to: Dest) -> u32 needs { std.os.Libc } fails 
         at += 1
     }
     // The rest of the last run is written as zeros; `write_free_list` accounts for it.
-    t.sink.buf.resize(RUN.to_u64() * PAGE, 0)
+    t.sink.buf.resize(to.run.to_u64() * PAGE, 0)
     t.sink.flush(to)?
     page
 }
@@ -307,7 +306,7 @@ priv fn order_names(names: Names) -> NameOrder {
 }
 
 priv fn build(which: u64, m: Model, order: NameOrder, to: Dest) -> Built needs { std.os.Libc } fails { std.os.Errno } {
-    let t = Btree.new(OBJECTS[which].index)
+    let t = Btree.new(OBJECTS[which].index, to.run)
     let r = Rec.new()
     match which {
         0 => for i in 0..m.tree.files.len() {
@@ -421,7 +420,7 @@ priv fn build(which: u64, m: Model, order: NameOrder, to: Dest) -> Built needs {
         }
     }
     let root = t.finish(to)?
-    Built { which, root, spare: t.sink.first + t.sink.used, spares: RUN - t.sink.used, err: .None }
+    Built { which, root, spare: t.sink.first + t.sink.used, spares: to.run - t.sink.used, err: .None }
 }
 
 
@@ -429,9 +428,9 @@ priv fn build(which: u64, m: Model, order: NameOrder, to: Dest) -> Built needs {
 /// Writes `m` to a new database at `path`.
 pub fn write_database(m: Model, path: str, workers: u64) needs { std.os.Libc, std.tasks.Tasks } fails { std.os.Errno } {
     let fd = std.os.open(path, std.os.O_RDWR | std.os.O_CREAT | std.os.O_TRUNC, 0o644)?
-    let to = Dest { fd: move fd, next: std.sync.Atomic.new<u32>(2) }
+    let to = Dest { fd: move fd, next: std.sync.Atomic.new<u32>(2), run: if m.edge_count() < 20_000 { 1 } else { 16 } }
     let r = try write_trees(m, to, workers)
-    let Dest { fd: done, next } = move to
+    let Dest { fd: done, next, .. } = move to
     let _ = std.sync.Atomic.into_inner<u32>(move next)
     std.os.close_quiet(move done)
     if r is .Err(e) { fail e }

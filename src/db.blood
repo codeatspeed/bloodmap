@@ -216,7 +216,7 @@ priv fn is_manifest(path: [u8]) -> bool {
 priv fn plan_sync(root: str, dir: str, fd: std.os.DirFd, mut stats: SyncStats) -> Plan
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys } {
     let saved = load_snapshot(dir)
-    if saved is .None { return .Rebuild(walk_root(root, fd)) }
+    if saved is .None || !exists("$dir/index.db") { return .Rebuild(walk_root(root, fd)) }
     let snap = saved ?? Snapshot.empty()
     let since = std.sys.Clock.wall().ns
     let ch = snap.check(fd, sync_workers())

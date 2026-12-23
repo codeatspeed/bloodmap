@@ -275,3 +275,13 @@ test "malformed input never traps" (seed: u64) {
         for lang in langs { let _ = p.parse(src, lang, round.to_u32()) }
     }
 }
+
+test "signatures leave comments out" {
+    let src = r#"export function f(
+  a: string, // the first
+  /* and */ b = "http://x", // the second
+): void {}
+"#
+    assert same(outline(src, .Ts), "1-4 function* f | function f( a: string, b = \"http://x\", ): void")
+    assert same(outline("def f(\n    a,  # one\n    b,\n):\n    pass\n", .Py), "1-5 function* f | def f( a, b, )")
+}

@@ -1,0 +1,172 @@
+namespace bloodmap
+
+priv fn put(root: str, path: str, text: str) needs { std.os.Libc } fails { std.os.Errno } {
+    let full = "$root/$path"
+    match std.bytes.rfind_byte(full, '/') { .Some(i) => std.os.mkdir_all(full[0..i])?, .None => () }
+    replace_file(full, text)?
+}
+
+/// A small two-package workspace.
+priv fn sample(name: str) -> str needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
+    let root = "/tmp/bloodmap-test-$name-${std.perf.now_ns()}"
+    put(root, "pnpm-workspace.yaml", "packages: ['packages/*']\n")?
+    put(root, ".gitignore", "secret/\n")?
+    put(root, "secret/hidden.ts", "export function hiddenByGit() {}\n")?
+    put(root, "node_modules/dep/index.js", "export function vendored() {}\n")?
+    put(root, "packages/core/package.json", "{\"name\": \"core\"}\n")?
+    put(root, "packages/core/src/store.ts", r#"import { log } from './log'
+import {
+  Clock,
+} from './clock'
+
+/** Keeps users. */
+export class UserStore {
+  constructor(private clock: Clock) {}
+  save(name: string): boolean {
+    log(name)
+    return true
+  }
+}
+
+export function openStore(path: string): UserStore {
+  return new UserStore(new Clock())
+}
+"#)?
+    put(root, "packages/core/src/log.ts", "export function log(message: string): void {\n  console.info(message)\n}\n")?
+    put(root, "packages/app/package.json", "{\"name\": \"app\"}\n")?
+    put(root, "packages/app/main.py", "from core import openStore\n\n\n@route('/')\ndef handler(request):\n    store = openStore('x')\n    return store.save(request)\n")?
+    root
+}
+
+priv const PLAIN: Options = Options { json: false, pkg: "", limit: 20, budget: 4000, staged: false }
+
+priv fn text(o: Out) -> str { std.text.from_utf8_lossy(o.b.view_of()) }
+
+/// Runs one command against a synced index, the way `run` does.
+priv fn ask(root: str, command: str, operand: str, opt: Options) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys, std.test.Asserts } {
+    let opened = try open_index(root, false)
+    match move opened {
+        .Err(_) => "cannot open the index"
+        .Ok(ix) => {
+            let o = Out.new(opt.json)
+            let r = try { match command {
+                "sym" => cmd_sym(mut ix, operand, opt, mut o)?
+                "map" => cmd_map(mut ix, opt, mut o)?
+                "read" => cmd_read(mut ix, operand, mut o)?
+                _ => cmd_refs(mut ix, operand, opt, mut o)?
+            } }
+            ix.close()
+            if r is .Err(e) { return bsqlite.error_text(e) }
+            if o.fault is .Some(f) { return fault_text(f) }
+            text(o)
+        }
+    }
+}
+
+test "commands answer from a synced index" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        let root = sample("commands")?
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+
+        assert ask(root, "sym", "UserStore", PLAIN) == "packages/core/src/store.ts:7-13 | class | class UserStore\n"
+        // Fuzzy, and any case.
+        assert ask(root, "sym", "opnstr", PLAIN) == "packages/core/src/store.ts:15-17 | function | function openStore(path: string): UserStore\n"
+        assert ask(root, "sym", "userstore", Options { pkg: "packages/app", ..PLAIN }) == ""
+        assert ask(root, "sym", "UserStore.save", PLAIN) == "packages/core/src/store.ts:9-12 | method | save(name: string): boolean\n"
+        // Ignored and vendored files are not indexed.
+        assert ask(root, "sym", "hiddenByGit", PLAIN) == ""
+        assert ask(root, "sym", "vendored", PLAIN) == ""
+
+        assert ask(root, "refs", "openStore", PLAIN) == "packages/app/main.py:1 | from core import openStore\npackages/app/main.py:6 | store = openStore('x')\n"
+        assert ask(root, "refs", "openStore", Options { limit: 1, ..PLAIN }) == "packages/app/main.py:1 | from core import openStore\n... 1 more\n"
+
+        let read = ask(root, "read", "store.ts:UserStore.save", PLAIN)
+        assert read == "import { log } from './log'\nimport {\n  Clock,\n} from './clock'\n--- packages/core/src/store.ts:9-12\n  save(name: string): boolean {\n    log(name)\n    return true\n  }\n"
+        // A decorator is part of what it decorates.
+        assert ask(root, "read", "handler", PLAIN) == "from core import openStore\n--- packages/app/main.py:4-7\n@route('/')\ndef handler(request):\n    store = openStore('x')\n    return store.save(request)\n"
+
+        let map = ask(root, "map", "", PLAIN)
+        assert map.contains("packages/core/src/store.ts\n class UserStore\n") && map.contains(" def handler(request)\n")
+        let app = ask(root, "map", "", Options { pkg: "packages/app", ..PLAIN })
+        assert app == "packages/app/main.py\n def handler(request)\n"
+        assert ask(root, "map", "", Options { budget: 1, ..PLAIN }) == ""
+        for budget in [10u64, 25, 40] {
+            assert ask(root, "map", "", Options { budget, ..PLAIN }).len() <= budget * 4
+            assert ask(root, "map", "", Options { budget, json: true, ..PLAIN }).len() <= budget * 4
+        }
+        assert ask(root, "sym", "log", Options { json: true, limit: 1, ..PLAIN })
+            == "[{\"path\":\"packages/core/src/log.ts\",\"start\":1,\"end\":3,\"name\":\"log\",\"kind\":\"function\",\"signature\":\"function log(message: string): void\"}]\n"
+    }
+}
+
+test "a sync picks up edits, new files, deletions and new ignore rules" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        let root = sample("sync")?
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        assert ask(root, "sym", "handler", PLAIN).starts_with("packages/app/main.py:5-7")
+        put(root, "packages/app/main.py", "\n\ndef handler(request):\n    return 1\n\ndef added(): pass\n")?
+        assert ask(root, "sym", "handler", PLAIN).starts_with("packages/app/main.py:3-4")
+        assert ask(root, "sym", "added", PLAIN).starts_with("packages/app/main.py:6-6")
+        assert ask(root, "refs", "openStore", PLAIN) == ""
+
+        put(root, "packages/app/other.go", "package app\n\nfunc Brand() {}\n")?
+        assert ask(root, "sym", "Brand", PLAIN) == "packages/app/other.go:3-3 | function | func Brand()\n"
+        std.os.unlink("$root/packages/app/other.go")?
+        assert ask(root, "sym", "Brand", PLAIN) == ""
+
+        put(root, ".bloodmapignore", "packages/core/\n")?
+        assert ask(root, "sym", "UserStore", PLAIN) == ""
+
+        // A database that is gone, or not a database, is rebuilt.
+        std.os.unlink("$root/.bloodmap/index.db")?
+        assert ask(root, "sym", "handler", PLAIN).starts_with("packages/app/main.py:3-4")
+        replace_file("$root/.bloodmap/index.db", "junk")?
+        assert ask(root, "sym", "handler", PLAIN).starts_with("packages/app/main.py:3-4")
+    }
+}
+
+test "read lists the candidates when a name is ambiguous" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        let root = sample("ambiguous")?
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        put(root, "tools/log.py", "def log(x):\n    return x\n")?
+        let said = ask(root, "read", "log", PLAIN)
+        assert said.contains("defined in several places") && said.contains("\ntools/log.py:log | function | def log(x)")
+        assert ask(root, "read", "tools/log.py:log", PLAIN) == "--- tools/log.py:1-2\ndef log(x):\n    return x\n"
+    }
+}
+
+test "init adds the agent block once" {
+    provide { std.sys.SystemFs, std.os.Libc } {
+        let root = sample("init")?
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        put(root, "CLAUDE.md", "# Rules")?
+        assert cmd_init(root)? == ("CLAUDE.md", true)
+        assert cmd_init(root)? == ("CLAUDE.md", false)
+        let b = std.bytes.Bytes.new()
+        std.os.read_file("$root/CLAUDE.md", mut b)?
+        assert std.text.from_utf8_lossy(b.view_of()) == "# Rules\n\n$AGENT_BLOCK"
+        assert line_count(AGENT_BLOCK) == 10
+    }
+}
+
+test "diff hunks" {
+    let diff = "diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -3 +3,2 @@ class A {\n-old\n+++ not a header\n+new\n@@ -9,2 +10,0 @@\n-a\n-b\ndiff --git a/gone.ts b/gone.ts\n--- a/gone.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+    let hunks = parse_diff(diff)
+    assert hunks.len() == 2
+    assert hunks[0].path == "x.ts" && hunks[0].start == 3 && hunks[0].count == 2
+    assert hunks[1].start == 10 && hunks[1].count == 0
+}
+
+test "targets, paths and arguments" {
+    assert split_target("src/a.ts:run") == ("src/a.ts", "run")
+    assert split_target("./src/a.rs:Pool::new") == ("src/a.rs", "Pool::new")
+    assert split_target("Pool::new") == ("", "Pool::new")
+    assert split_name("a.b.c") == ("a.b", "c") && split_name("Pool::new") == ("Pool", "new") && split_name("x") == ("", "x")
+    assert clean_path("./a/b/") == "a/b" && clean_path(".") == "" && clean_path("./") == ""
+    assert in_pkg("a/b.ts", "a") && !in_pkg("ab/c.ts", "a") && in_pkg("x", "")
+    let a = parse_args(["sym", "--limit=5", "--pkg", "./web/", "--json", "query"])?
+    assert a.command == "sym" && a.operands == ["query"] && a.opt.limit == 5 && a.opt.pkg == "web" && a.opt.json
+    for bad in [["map", "--budget", "0"], ["map", "--budget", "x"], ["map", "--nope", "1"]] { assert (try parse_args(bad)) is .Err(_) }
+}
