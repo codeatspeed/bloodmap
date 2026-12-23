@@ -1,8 +1,22 @@
 #!/bin/sh
-# clang, with $BLOODMAP_LINK_FLAGS added when linking. Blood runs it through BLOOD_CC, which takes a
-# program and no arguments, and cross-linking needs a sysroot and lld.
+# clang with a few more flags. Blood runs it through BLOOD_CC, which takes a program and no
+# arguments. BLOODMAP_LINK_FLAGS go to the link, where cross-building needs a sysroot and lld.
+# With BLOODMAP_SMALL=1, repeated code is outlined, and functions, which Blood aligns to 64 bytes in
+# the IR it passes here, are aligned to 16.
 for a in "$@"; do
-  case $a in -E | --version | -dumpmachine | -c | -S) exec clang "$@" ;; esac
+  case $a in
+    -E | --version | -dumpmachine) exec clang "$@" ;;
+    -c | -S)
+      if [ "${BLOODMAP_SMALL:-}" = 1 ]; then
+        for in in "$@"; do :; done # the input is the last argument
+        case $in in
+          *.ll) sed '/^define/s/ align 64/ align 16/' "$in" >"$in.small" && mv "$in.small" "$in" ;;
+        esac
+        set -- -mllvm -enable-machine-outliner=always "$@"
+      fi
+      exec clang "$@"
+      ;;
+  esac
 done
 # shellcheck disable=SC2086 # the flags are meant to split
 exec clang -fuse-ld=lld $BLOODMAP_LINK_FLAGS "$@" -fuse-ld=lld

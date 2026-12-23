@@ -25,7 +25,9 @@ for t in ${*:-linux-x64 linux-arm64 darwin-arm64 darwin-x64}; do
   cd "$work"
   case $t in
     linux-x64)
-      BLOOD_MUSL_SYSROOT=$MUSL_X64 blood build $flags --lto full --target x86_64-unknown-linux-musl -o "$out" ;;
+      # x86 code is larger: without BLOODMAP_SMALL and folding it is 5.25 MB.
+      BLOODMAP_SMALL=1 BLOODMAP_LINK_FLAGS="-Wl,--icf=all" BLOOD_MUSL_SYSROOT=$MUSL_X64 \
+        blood build $flags --lto full --target x86_64-unknown-linux-musl -o "$out" ;;
     linux-arm64)
       BLOODMAP_LINK_FLAGS="-B$GCC_ARM64 -L$GCC_ARM64" BLOOD_MUSL_SYSROOT=$MUSL_ARM64 \
         blood build $flags --lto full --target aarch64-unknown-linux-musl -o "$out" ;;
@@ -33,7 +35,11 @@ for t in ${*:-linux-x64 linux-arm64 darwin-arm64 darwin-x64}; do
       BLOODMAP_LINK_FLAGS="-isysroot $MACOS_SDK" blood build $flags --lto full --target aarch64-apple-darwin -o "$out" ;;
     darwin-x64)
       # `blood build` cannot link this target; see REPRO.md.
-      blood build $flags --target x86_64-apple-darwin --emit ir -o ir
+      blood build --release --target x86_64-apple-darwin --emit ir -o ir
+      # `--emit ir` ignores `--opt z`, so ask for small code in the IR itself.
+      find ir -name '*.ll' -exec sed -i.orig \
+        -e '/^define/s/ align 64/ align 16/' \
+        -e '/^attributes/{/cold/!s/nounwind/nounwind minsize optsize/;}' {} +
       find ir -name '*.ll' -print | xargs -P "$(getconf _NPROCESSORS_ONLN)" -I{} \
         clang --target=x86_64-apple-macosx15 -Wno-override-module -flto=full -Oz -march=x86-64-v2 -c -x ir {} -o {}.o
       find ir -name '*.o' >objects
