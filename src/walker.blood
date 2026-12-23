@@ -1,0 +1,307 @@
+/// Finds the files to index: a parallel, `.gitignore`-aware walk, and a much cheaper check that a
+/// tree already walked has not changed.
+namespace bloodmap
+
+/// One indexed file. `off..off + len` is its root-relative path in `Tree.paths`, NUL-terminated.
+@derive(Copy)
+pub struct FileRec { off: u32, len: u32, mtime: i64, size: u64, lang: Lang }
+
+/// A directory or ignore file whose change means the set of files may have changed.
+@derive(Copy)
+pub struct WatchRec { off: u32, len: u32, mtime: i64 }
+
+pub struct Tree { paths: std.bytes.Bytes, files: Vec<FileRec>, watch: Vec<WatchRec> }
+
+pub fn Tree.new() -> Tree { Tree { paths: std.bytes.Bytes.new(), files: [], watch: [] } }
+
+pub fn Tree.path(t: Tree, i: u64) -> [u8] {
+    let f = t.files[i]
+    t.paths.view_range(f.off.to_u64(), f.off.to_u64() + f.len.to_u64())
+}
+
+/// Vendored and generated directories, skipped unless a rule such as `!build/` in
+/// `.bloodmapignore` brings one back.
+priv const SKIPPED: [str; 12] = [
+    "node_modules", ".git", "target", "dist", "build", "vendor", ".bloodmap", ".blood", "__pycache__", "bower_components", "venv", ".venv",
+]
+
+pub const IGNORE_FILE: str = ".bloodmapignore"
+/// Longer paths would not fit an index page.
+priv const MAX_PATH: u64 = 900
+
+priv struct Job { path: std.bytes.Bytes, dig: u64, depth: u32 }
+
+priv struct Pool { ch: std.sync.Channel<Job>, live: std.sync.Atomic<u64>, digs: std.sync.Mutex<walk.DigBank> }
+
+priv struct Buf { dent: std.bytes.Bytes, names: std.bytes.Bytes, items: Vec<walk.RawDirItem>, scratch: walk.EntryScratch, subs: Vec<std.bytes.Bytes> }
+
+priv fn skipped(name: [u8]) -> bool {
+    for i in 0..SKIPPED.len() { if std.bytes.eq(name, SKIPPED[i]) { return true } }
+    false
+}
+
+pub fn mtime_of(st: std.sys.CStat) -> i64 {
+    let t = std.sys.stat_mtime(st)
+    t.sec.wrapping_mul(1_000_000_000).wrapping_add(t.nsec)
+}
+
+priv fn cstr(b: std.bytes.Bytes) -> [u8] { b.view_range(0, b.len() - 1) }
+
+/// Appends `dir/leaf` and its NUL to the tree's paths.
+priv fn Tree.push_path(mut t: Tree, dir: [u8], leaf: [u8]) -> (u32, u32) {
+    let off = t.paths.len()
+    t.paths.push_bytes(dir)
+    if dir.len() > 0 && leaf.len() > 0 { t.paths.push_byte('/') }
+    t.paths.push_bytes(leaf)
+    let len = t.paths.len() - off
+    t.paths.push_byte(0)
+    (off.to_u32(), len.to_u32())
+}
+
+priv fn Tree.watch_leaf(mut t: Tree, dir: std.os.DirFd, rel: [u8], leaf: [u8]) needs { std.os.Libc } {
+    let st = try { dir.fstatat_bytes(leaf, 0)? } catch { std.os.Errno { .. } => return }
+    let (off, len) = t.push_path(rel, leaf)
+    t.watch.push(WatchRec { off, len, mtime: mtime_of(st) })
+}
+
+/// Reads one directory: records its files and queues its subdirectories.
+priv fn visit(root: std.os.DirFd, rig: walk.RootIgnore, pool: Pool, move job: Job, mut b: Buf, mut out: Tree) needs { std.os.Libc, walk.DarwinBulkSys } {
+    let Job { path, dig: dig_id, depth } = move job
+    let rel = cstr(path)
+    let dir = try { walk.open_dir_under(root, path, 0)? } catch {
+        std.os.Errno { .. } => { if dig_id != 0 { walk.release_dig(pool.digs, dig_id) }; return }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let cfg = walk.RawListConfig { sort_entries: false, files_and_dirs_only: true, nul_terminate: true }
+    // The directory's own time is read before its entries, so a file added meanwhile is noticed.
+    let own = try { mtime_of(dir.borrow().fstat()?) } catch { std.os.Errno { .. } => 0 }
+    let dots = try { walk.list_dir_raw(dir, cfg, { (_leaf: [u8]) -> bool => true }, mut b.dent, mut b.names, mut b.items)? } catch {
+        std.os.Errno { .. } => { if dig_id != 0 { walk.release_dig(pool.digs, dig_id) }; return }
+    }
+    let (off, len) = out.push_path(rel, b"")
+    out.watch.push(WatchRec { off, len, mtime: own })
+    if dots.has_gitignore { out.watch_leaf(dir, rel, b".gitignore") }
+    if dots.has_ignore { out.watch_leaf(dir, rel, b".ignore") }
+    if dots.has_rgignore { out.watch_leaf(dir, rel, b".rgignore") }
+
+    let dig = if dig_id != 0 { pool.digs.with({ (mut bank: walk.DigBank) -> walk.DirIgnore => bank.snapshot(dig_id) }) } else { walk.DirIgnore.root(rig.in_repo) }
+    let errors: Vec<str> = []
+    let changed = depth > 0 && walk.extend_dir_ignore_with_tool_options(
+        mut dig, dir, rel, rel, dots, walk.GitIgnorePolicy.Always, walk.ToolIgnore.Rgignore, walk.IgnoreOptions.default(), mut errors,
+    )
+    b.subs.clear()
+    for i in 0..b.items.len() {
+        let it = b.items[i]
+        let leaf = b.names.view_range(it.off.to_u64(), it.off.to_u64() + it.len.to_u64())
+        let is_dir = it.kind is .Dir
+        b.scratch.reset()
+        let verdict = rig.entry_verdict(dig, rel, leaf, if is_dir { .Dir } else { .File }, mut b.scratch)
+        let kept = verdict is .Some(false)
+        if !kept {
+            if verdict is .Some(true) || leaf[0] == '.' { continue }
+            if is_dir && skipped(leaf) { continue }
+        } else if std.bytes.eq(leaf, b".git") || std.bytes.eq(leaf, b".bloodmap") { continue }
+        if rel.len() + leaf.len() + 1 > MAX_PATH { continue }
+        if is_dir { if depth < 256 { b.subs.push(walk.join_path_cstr(path, leaf)) }; continue }
+        let st = try { dir.fstatat_bytes(leaf, std.os.AT_SYMLINK_NOFOLLOW)? } catch { std.os.Errno { .. } => continue }
+        let (off, len) = out.push_path(rel, leaf)
+        out.files.push(FileRec { off, len, mtime: mtime_of(st), size: std.sys.stat_size(st).to_u64(), lang: lang_of(leaf) })
+    }
+
+    let n = b.subs.len()
+    let next_dig: u64 = if changed && n > 0 { walk.publish_and_release_dig(pool.digs, move dig, n, dig_id) }
+    else {
+        if dig_id != 0 {
+            if n == 0 { walk.release_dig(pool.digs, dig_id) } else if n > 1 { walk.retain_dig(pool.digs, dig_id, n - 1) }
+        }
+        dig_id
+    }
+    if n > 0 { let _ = pool.live.fetch_add(n, .AcqRel) }
+    while b.subs.len() > 0 {
+        let sub = try { b.subs.pop()? } catch { NotFound {} => break }
+        let _ = pool.ch.send(Job { path: move sub, dig: next_dig, depth: depth + 1 })
+    }
+}
+
+priv fn walk_worker(root: std.os.DirFd, rig: walk.RootIgnore, pool: Pool) -> Tree needs { std.os.Libc, walk.DarwinBulkSys } {
+    let out = Tree.new()
+    let b = Buf { dent: std.bytes.Bytes.new(), names: std.bytes.Bytes.new(), items: [], scratch: walk.EntryScratch.new(), subs: [] }
+    loop {
+        let job = try { pool.ch.recv()? } catch { std.sync.ChannelClosed {} => break }
+        visit(root, rig, pool, move job, mut b, mut out)
+        if pool.live.fetch_sub(1, .AcqRel) == 1 { pool.ch.close() }
+    }
+    out
+}
+
+/// The ignore rules in force at the root, `.bloodmapignore` included.
+priv fn root_rules(root: std.os.DirFd, root_path: str, global: Option<str>, mut out: Tree) -> walk.RootIgnore needs { std.os.Libc, std.sys.Fs, walk.DarwinBulkSys } {
+    let (dent, names) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let items: Vec<walk.RawDirItem> = []
+    let dots = try { walk.list_dir_raw(root, walk.RawListConfig {}, { (_leaf: [u8]) -> bool => false }, mut dent, mut names, mut items)? } catch {
+        std.os.Errno { .. } => return walk.RootIgnore.empty()
+    }
+    let errors: Vec<str> = []
+    let rules = walk.build_root_ignore_with_tool_options(
+        root_path, root, dots, walk.GitIgnorePolicy.Always, global, walk.ToolIgnore.Rgignore, walk.IgnoreOptions.default(), mut errors,
+    )
+    let own = std.bytes.Bytes.new()
+    let read = try { std.os.read_file("$root_path/$IGNORE_FILE", mut own)?; true } catch { std.os.Errno { .. } => false }
+    if read {
+        rules.add_custom_ignore_bytes(b"", own)
+        out.watch_leaf(root, b"", IGNORE_FILE)
+    }
+    rules
+}
+
+/// Walks the tree at `root_path` and returns its files sorted by path.
+pub fn walk_tree(root: std.os.DirFd, root_path: str, global: Option<str>, workers: u64) -> Tree needs { std.os.Libc, std.sys.Fs, std.tasks.Tasks, walk.DarwinBulkSys } {
+    let head = Tree.new()
+    let rig = root_rules(root, root_path, global, mut head)
+    let pool = Pool { ch: std.sync.Channel.unbounded<Job>(), live: std.sync.Atomic.new<u64>(1), digs: std.sync.Mutex.new(walk.DigBank.new()) }
+    let start = std.bytes.Bytes.new()
+    start.push_byte(0)
+    let _ = pool.ch.send(Job { path: move start, dig: 0, depth: 0 })
+    let parts = std.tasks.run_workers<Tree>(workers, { (_w: u64) -> Tree => walk_worker(root, rig, pool) })
+    let Pool { ch, live, digs } = move pool
+    let _ = std.sync.Channel.into_vec<Job>(move ch)
+    let _ = std.sync.Atomic.into_inner<u64>(move live)
+    let _ = std.sync.Mutex.into_inner<walk.DigBank>(move digs)
+    merge_trees(move parts, move head)
+}
+
+/// Joins the workers' trees into one whose files are in byte order of their paths.
+priv fn merge_trees(move parts: Vec<Tree>, move head: Tree) -> Tree {
+    parts.push(move head)
+    let all = Tree.new()
+    let order: Vec<(u64, u32, u32)> = []
+    for w in 0..parts.len() {
+        for i in 0..parts[w].files.len() { order.push((path_prefix(parts[w].path(i)), w.to_u32(), i.to_u32())) }
+    }
+    order.sort_by({ (a: (u64, u32, u32), b: (u64, u32, u32)) -> Ordering =>
+        let c = a.0.cmp(b.0)
+        if c != .Equal { c } else { std.bytes.cmp(parts[a.1.to_u64()].path(a.2.to_u64()), parts[b.1.to_u64()].path(b.2.to_u64())) }
+    })
+    for o in order {
+        let f = parts[o.1.to_u64()].files[o.2.to_u64()]
+        let (off, len) = all.push_path(parts[o.1.to_u64()].path(o.2.to_u64()), b"")
+        all.files.push(FileRec { off, len, ..f })
+    }
+    for w in 0..parts.len() {
+        for i in 0..parts[w].watch.len() {
+            let r = parts[w].watch[i]
+            let (off, len) = all.push_path(parts[w].paths.view_range(r.off.to_u64(), r.off.to_u64() + r.len.to_u64()), b"")
+            all.watch.push(WatchRec { off, len, mtime: r.mtime })
+        }
+    }
+    all
+}
+
+/// The first eight bytes as a big-endian number, which orders like the bytes themselves.
+pub fn path_prefix(p: [u8]) -> u64 {
+    let x: u64 = 0
+    for i in 0u64..8 { x = (x << 8) | (if i < p.len() { p[i].to_u64() } else { 0 }) }
+    x
+}
+
+/// What a stat of every recorded path found.
+pub struct Changes { set_changed: bool, dirty: Vec<u32> }
+
+/// Compares the tree with the disk without listing a directory. `dirty` holds the indexes of files
+/// whose time or size differ, with `t` updated to match; `set_changed` means files may have come
+/// or gone and only a walk can tell.
+pub fn check_tree(root: std.os.DirFd, mut t: Tree, workers: u64) -> Changes needs { std.os.Libc, std.tasks.Tasks } {
+    let total = t.watch.len() + t.files.len()
+    let next = std.sync.Atomic.new<u64>(0)
+    let stop = std.sync.Atomic.new<bool>(false)
+    let found = std.tasks.run_workers<Vec<(u32, i64, u64)>>(std.num.min(workers, total / 256 + 1), { (_w: u64) -> Vec<(u32, i64, u64)> =>
+        check_worker(root, t, next, stop, total)
+    })
+    let _ = std.sync.Atomic.into_inner<u64>(move next)
+    let set_changed = std.sync.Atomic.into_inner<bool>(move stop)
+    let dirty: Vec<u32> = []
+    for part in found {
+        for d in part {
+            t.files[d.0.to_u64()].mtime = d.1
+            t.files[d.0.to_u64()].size = d.2
+            dirty.push(d.0)
+        }
+    }
+    dirty.sort()
+    Changes { set_changed, dirty }
+}
+
+priv fn check_worker(root: std.os.DirFd, t: Tree, next: std.sync.Atomic<u64>, stop: std.sync.Atomic<bool>, total: u64) -> Vec<(u32, i64, u64)> needs { std.os.Libc } {
+    let out: Vec<(u32, i64, u64)> = []
+    let st = std.sys.zero_stat()
+    let watches = t.watch.len()
+    loop {
+        let from = next.fetch_add(128, .Relaxed)
+        if from >= total || stop.load(.Relaxed) { break }
+        for i in from..std.num.min(from + 128, total) {
+            if i < watches {
+                let w = t.watch[i]
+                let ok = try {
+                    // The root itself has an empty path.
+                    if w.len == 0 { st = root.borrow().fstat()? } else { root.fstatat_in(t.paths, w.off.to_u64(), w.len.to_u64(), mut st, 0)? }
+                    mtime_of(st) == w.mtime
+                } catch { std.os.Errno { .. } => false }
+                if !ok { stop.store(true, .Relaxed); break }
+            } else {
+                let f = t.files[i - watches]
+                let ok = try { root.fstatat_in(t.paths, f.off.to_u64(), f.len.to_u64(), mut st, std.os.AT_SYMLINK_NOFOLLOW)?; true } catch { std.os.Errno { .. } => false }
+                if !ok { stop.store(true, .Relaxed); break }
+                let (mtime, size) = (mtime_of(st), std.sys.stat_size(st).to_u64())
+                if mtime != f.mtime || size != f.size { out.push(((i - watches).to_u32(), mtime, size)) }
+            }
+        }
+    }
+    out
+}
+
+// ---- workspace packages ----
+
+priv const MANIFESTS: [str; 5] = ["package.json", "Cargo.toml", "go.mod", "pyproject.toml", "package.blood"]
+
+priv fn dir_of(p: [u8]) -> [u8] from { p } { match std.bytes.rfind_byte(p, '/') { .Some(i) => p[0..i], .None => p[0..0] } }
+
+/// The package directory of every file: the nearest directory above it with a manifest, or `.`.
+/// Returns the distinct directories and, per file, an index into them.
+///
+/// This finds the members of pnpm, npm, Cargo, Go and Blood workspaces without reading their
+/// member globs, because every member has a manifest of its own.
+pub fn package_roots(t: Tree) -> (Vec<str>, Vec<u32>) {
+    let roots: Map<str, u32> = Map.new()
+    let names: Vec<str> = ["."]
+    for i in 0..t.files.len() {
+        let p = t.path(i)
+        let dir = dir_of(p)
+        if dir.len() == 0 { continue }
+        let leaf = p[dir.len() + 1..p.len()]
+        for m in 0..MANIFESTS.len() {
+            if std.bytes.eq(leaf, MANIFESTS[m]) && !roots.contains_bytes(dir) {
+                let d = std.text.from_utf8_lossy(dir)
+                roots.insert(d.clone(), names.len().to_u32())
+                names.push(move d)
+            }
+        }
+    }
+    let of: Vec<u32> = Vec.with_capacity(t.files.len())
+    // Files are sorted, so neighbours usually share a directory.
+    let (last_at, last_len, last_root): (u64, u64, u32) = (0, 0, 0)
+    for i in 0..t.files.len() {
+        let dir = dir_of(t.path(i))
+        if i > 0 && dir.len() == last_len && std.bytes.eq(dir, t.path(last_at)[0..last_len]) { of.push(last_root); continue }
+        let d = dir
+        let root: u32 = 0
+        while d.len() > 0 {
+            if roots.lookup_bytes(d) is .Some(r) { root = r; break }
+            d = dir_of(d)
+        }
+        last_at = i
+        last_len = dir.len()
+        last_root = root
+        of.push(root)
+    }
+    (names, of)
+}
