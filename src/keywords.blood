@@ -143,7 +143,7 @@ pub const KEYWORDS: [Keyword; 153] = [
     Keyword { text: "False", mask: 16 },
     Keyword { text: "None", mask: 16 },
     Keyword { text: "cls", mask: 16 },
-    Keyword { text: "print", mask: 16 },
+    Keyword { text: "print", mask: 0 },
     Keyword { text: "typedef", mask: 32 },
     Keyword { text: "inline", mask: 32 },
     Keyword { text: "int", mask: 32 },

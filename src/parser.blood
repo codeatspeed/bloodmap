@@ -79,10 +79,12 @@ pub struct Parser {
     priv py: Vec<PyDef>
     /// `unit.syms.len()` just after a bodiless declaration, so its next overload can join it.
     priv open_overload: u64
+    /// Names from the file's export lists.
+    priv exports: Vec<u32>
 }
 
 pub fn Parser.new() -> Parser {
-    Parser { unit: Unit.new(), lx: Lexer.new(), mask: 0, file: 0, edge_floor: 0, cands: [], flags: [], epoch: 0, py: [], open_overload: 0 }
+    Parser { unit: Unit.new(), lx: Lexer.new(), mask: 0, file: 0, edge_floor: 0, cands: [], flags: [], epoch: 0, py: [], open_overload: 0, exports: [] }
 }
 
 /// Scans one file and returns its line count.
@@ -97,12 +99,14 @@ pub fn Parser.parse(mut p: Parser, d: [u8], lang: Lang, file: u32) -> u32 {
     if p.mask == 0 { return line_count(d) }
     p.edge_floor = p.unit.edges.len()
     p.cands.clear()
+    p.exports.clear()
     p.epoch += 1
     let lines = p.lx.run(d, p.mask, mut p.unit.names)
     if p.flags.len() < p.unit.names.len() {
         while p.flags.len() < p.unit.names.len() { p.flags.push(0) }
     }
     if p.mask == M_PY { p.python(d) } else { p.items(d, 0, p.lx.toks.len(), Ctx { sym: NONE, scope: .Top, exported: true }, 0) }
+    p.apply_exports()
     p.keep_refs()
     lines
 }
@@ -334,20 +338,33 @@ priv fn distinctive(t: [u8]) -> bool {
 
 // ---- references ----
 
+/// Whether the `name(` at `i` is a definition inside other code: a nested function, or a method in
+/// an object literal.
+priv fn Parser.defines(p: Parser, i: u64, prev: u8) -> bool {
+    let word = if prev == T_IDENT { p.lx.toks[i - 1].id } else { NONE }
+    if word == K_FUNCTION || word == K_FN || word == K_FUNC || word == K_DEF { return true }
+    if p.mask != M_TS || !(prev == '{' || prev == ',' || word == K_GET || word == K_SET || word == K_ASYNC) { return false }
+    let after = p.kind(p.group_end(i + 1) + 1)
+    after == '{' || (after == ':' && prev != '{')
+}
+
 /// Reads token `i` inside `src` as a call, a candidate reference or a local declaration.
 priv fn Parser.reference(mut p: Parser, i: u64, src: u32) {
     let t = p.lx.toks[i]
     if t.kind != T_IDENT { return }
-    if p.reserved(t.id) {
+    let next = p.kind(i + 1)
+    let prev: u8 = if i > 0 { p.kind(i - 1) } else { 0 }
+    // After a dot any word is an ordinary name: `Array.from(x)`.
+    if p.reserved(t.id) && !(prev == '.' && next == '(') {
         if t.id == K_LET || t.id == K_CONST || t.id == K_VAR || t.id == K_MUT || t.id == K_FOR {
             if p.is_name(i + 1) { p.mark(p.lx.toks[i + 1].id, F_LOCAL) }
         }
         return
     }
-    let next = p.kind(i + 1)
-    let prev: u8 = if i > 0 { p.kind(i - 1) } else { 0 }
     let call = match next {
-        '(' => true
+        '(' => !p.defines(i, prev)
+        // `f?.(x)`; the tokenizer reads `?.` as a dot.
+        '.' => p.mask == M_TS && p.kind(i + 2) == '('
         '!' => p.mask == M_RS && (p.kind(i + 2) == '(' || p.kind(i + 2) == '[' || p.kind(i + 2) == '{')
         '<' => p.mask != M_PY && p.lx.toks[i + 1].start == t.end && {
             let e = p.skip_angles(i + 1, std.num.min(p.lx.toks.len(), i + 60))
@@ -501,6 +518,11 @@ priv fn Parser.function_value(mut p: Parser, d: [u8], first: u64, name_at: u64, 
     end
 }
 
+/// Whether the `type` at `k` marks what follows as a type rather than being a name itself.
+priv fn Parser.is_type_modifier(p: Parser, k: u64) -> bool {
+    p.kind(k + 1) == '{' || p.kind(k + 1) == '*' || (p.is_ident(k + 1) && !p.is_word(k + 1, K_FROM) && !p.is_word(k + 1, K_AS))
+}
+
 /// `import a, { b as c } from 'm'`, from the `import` or `export` at `i`.
 priv fn Parser.import_ts(mut p: Parser, d: [u8], i: u64, to: u64) -> u64 {
     let end = p.stmt_end(i, to)
@@ -508,7 +530,7 @@ priv fn Parser.import_ts(mut p: Parser, d: [u8], i: u64, to: u64) -> u64 {
     while k < end {
         let t = p.lx.toks[k]
         if t.kind == T_STR { p.import_module(d, k) }
-        else if t.kind == T_IDENT && t.id != K_FROM && t.id != K_AS && t.id != K_DEFAULT && !(t.id == K_TYPE && p.is_ident(k + 1) && !p.is_word(k + 1, K_FROM)) {
+        else if t.kind == T_IDENT && t.id != K_FROM && t.id != K_AS && t.id != K_DEFAULT && !(t.id == K_TYPE && p.is_type_modifier(k)) {
             // The local alias is what the file uses; the original is what the edge names.
             if p.is_word(k - 1, K_AS) { p.mark(t.id, F_IMPORTED) } else { p.import(t.id, t.line) }
         }
@@ -547,6 +569,7 @@ priv fn Parser.item_ts(mut p: Parser, d: [u8], first: u64, to: u64, cx: Ctx, dep
     if cx.scope == .Class { return p.member_ts(d, first, i, sig, to, cx.exported && !hidden, depth) }
     let t = p.tok(i)
     if exported && (t.kind == '{' || t.kind == '*') { return p.export_list(d, first, i, to) }
+    if exported && p.is_word(i, K_TYPE) && (p.kind(i + 1) == '{' || p.kind(i + 1) == '*') { return p.export_list(d, first, i + 1, to) }
     if t.kind != T_IDENT { return first }
     let next = p.tok(i + 1)
     match t.id {
@@ -596,13 +619,17 @@ priv fn Parser.item_ts(mut p: Parser, d: [u8], first: u64, to: u64, cx: Ctx, dep
     }
 }
 
-/// Marks the file's symbols called `name` as exported.
-priv fn Parser.export_name(mut p: Parser, name: u32) {
+/// Marks the file's symbols called `name` as exported, once the whole file is read: an export
+/// list may come before what it names.
+priv fn Parser.export_name(mut p: Parser, name: u32) { p.exports.push(name) }
+
+priv fn Parser.apply_exports(mut p: Parser) {
+    if p.exports.len() == 0 { return }
     let k = p.unit.syms.len()
     while k > 0 {
         k -= 1
-        if p.unit.syms[k].file != p.file { return }
-        if p.unit.syms[k].name == name { p.unit.syms[k].exported = true }
+        if p.unit.syms[k].file != p.file { break }
+        for i in 0..p.exports.len() { if p.unit.syms[k].name == p.exports[i] { p.unit.syms[k].exported = true } }
     }
 }
 

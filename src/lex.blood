@@ -230,6 +230,12 @@ pub fn Lexer.run(mut lx: Lexer, d: [u8], mask: u8, mut names: Names) -> u32 {
     let n = d.len()
     let c = Cur { i: 0, line: 1, nl: true }
     if n > 2 && d[0] == '#' && d[1] == '!' && mask != M_RS { c.i = std.bytes.find_byte(d, 0, n, '\n') }
+    lx.scan(d, mut c, n, mask, mut names)
+    c.line
+}
+
+/// Tokenizes from the cursor up to `n`.
+priv fn Lexer.scan(mut lx: Lexer, d: [u8], mut c: Cur, n: u64, mask: u8, mut names: Names) {
     while c.i < n {
         let i = c.i
         let b = d[i]
@@ -280,7 +286,6 @@ pub fn Lexer.run(mut lx: Lexer, d: [u8], mask: u8, mut names: Names) -> u32 {
             _ => lx.punct(mut c, b, next)
         }
     }
-    c.line
 }
 
 priv fn Lexer.string(mut lx: Lexer, d: [u8], mut c: Cur, start: u64, end: u64) {
@@ -349,6 +354,7 @@ priv fn Lexer.ident(mut lx: Lexer, d: [u8], mut c: Cur, mask: u8, mut names: Nam
         if mask == M_PY && (q == '"' || q == '\'') && py_prefix(d[start..k]) {
             c.i = k
             lx.py_string(d, mut c, start, q)
+            if has_f(d[start..k]) { lx.interpolations(d, k + 1, c.i, c.line, mut names) }
             return
         }
         if (mask == M_RS || mask == M_BL) && (q == '"' || q == '#') && raw_prefix(d[start..k]) {
@@ -387,6 +393,37 @@ priv fn py_prefix(p: [u8]) -> bool {
         match p[i] { 'r' | 'R' | 'b' | 'B' | 'f' | 'F' | 'u' | 'U' | 't' | 'T' => (), _ => return false }
     }
     true
+}
+
+priv fn has_f(p: [u8]) -> bool { for i in 0..p.len() { if p[i] == 'f' || p[i] == 'F' || p[i] == 't' || p[i] == 'T' { return true } }; false }
+
+/// Tokenizes each `{expression}` of the f-string body `d[from..to]`, whose last line is `last`, as
+/// a bracketed group, so the calls in it count without it being able to unbalance the code around it.
+priv fn Lexer.interpolations(mut lx: Lexer, d: [u8], from: u64, to: u64, last: u32, mut names: Names) {
+    let i = from
+    while i < to {
+        if d[i] != '{' { i += 1; continue }
+        if i + 1 < to && d[i + 1] == '{' { i += 2; continue }
+        let (e, depth): (u64, u32) = (i + 1, 1)
+        while e < to {
+            if d[e] == '{' { depth += 1 } else if d[e] == '}' { depth -= 1; if depth == 0 { break } }
+            e += 1
+        }
+        let c = Cur { i: i + 1, line: last - newlines(d, i, to), nl: false }
+        let (open, kept) = (lx.toks.len(), lx.opens.len())
+        lx.push(mut c, '[', NONE, i, i + 1, c.line)
+        lx.opens.push(open.to_u32())
+        lx.scan(d, mut c, e, M_PY, mut names)
+        lx.opens.truncate(kept)
+        for k in open..lx.toks.len() { lx.toks[k].nl = false }
+        lx.toks[open].id = lx.toks.len().to_u32()
+        lx.push(mut c, ']', open.to_u32(), e, std.num.min(e + 1, to), last - newlines(d, e, to))
+        lx.toks[lx.toks.len() - 1].nl = false
+        i = e + 1
+    }
+    // The statement ends where the string does, not at its last expression.
+    let c = Cur { i: to, line: last, nl: false }
+    lx.push(mut c, T_STR, 0, to, to, last)
 }
 
 /// The end of a raw string body closed by `"` and `hashes` hash marks.

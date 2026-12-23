@@ -285,3 +285,23 @@ test "signatures leave comments out" {
     assert same(outline(src, .Ts), "1-4 function* f | function f( a: string, b = \"http://x\", ): void")
     assert same(outline("def f(\n    a,  # one\n    b,\n):\n    pass\n", .Py), "1-5 function* f | def f( a, b, )")
 }
+
+test "typescript export lists, type imports and awkward calls" {
+    let src = r#"import type { A } from './a'
+import { type B } from './b'
+export type { C } from './c'
+export { late, type T }
+const late = 1
+type T = string
+const o = { get size() { return 1 }, run(x) { return Array.from(x) } }
+o.onOpen?.(late)
+"#
+    assert same(outline(src, .Ts), "5-5 const* late | const late = 1\n6-6 type* T | type T = string\n7-7 const o | const o = { get size() { return 1 }, run(x) { return Array.from(x) } }")
+    assert same(links(src, .Ts), "1 import >A\n1 import >a\n2 import >B\n2 import >b\n3 import >C\n3 import >c\n7 call o>from\n8 call >onOpen\n7 ref o>Array\n8 ref >o\n8 ref >late")
+}
+
+test "calls inside python f-strings" {
+    let src = "def f(a):\n    print(f\"{one(a)} {{two()}} {three(a):>{width(a)}}\")\n    return f\"\"\"\n{four(\n a)}\n\"\"\"\n\ndef g(): pass\n"
+    assert same(links(src, .Py), "2 call f>print\n2 call f>one\n2 call f>three\n2 call f>width\n4 call f>four")
+    assert same(outline(src, .Py), "1-6 function* f | def f(a)\n8-8 function* g | def g()")
+}
