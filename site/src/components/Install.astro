@@ -1,0 +1,65 @@
+---
+import Logo from "./Logo.astro";
+const repo = "https://github.com/codeatspeed/bloodmap";
+---
+<section class="wrap" id="install">
+  <h2>Put it in your repo</h2>
+  <div class="cols">
+    <div class="how">
+      <p class="lede">
+        The npm package is on its way. Until then, build it with
+        <a href="https://github.com/anomalyco/blood">Blood</a> 0.0.20 and clang. It takes a couple of minutes.
+      </p>
+      <div class="cell">
+        <pre tabindex="0" aria-label="Install commands"><span class="loc">$</span> git clone {repo}
+<span class="loc">$</span> cd bloodmap && blood build --release -o bloodmap
+<span class="loc">$</span> cd ../your-project
+<span class="loc">$</span> ../bloodmap/bloodmap map
+<span class="loc">$</span> ../bloodmap/bloodmap init --agent</pre>
+        <button type="button">Copy</button>
+      </div>
+      <p class="after">Each command checks for changed files before it answers, so there is no server to start and no index to rebuild by hand.</p>
+    </div>
+    <div class="know">
+      <h3>Before you rely on it</h3>
+      <ul>
+        <li><strong>It is new.</strong> Blood itself is pre-alpha, and bloodmap is experimental.</li>
+        <li><strong>References match names, not types.</strong> <code>refs save</code> lists every <code>save</code>, whichever class it belongs to.</li>
+        <li><strong>Best in six languages.</strong> TypeScript, JavaScript, Python, Go, Rust and Blood. C, C++, C# and Java get a simpler version.</li>
+        <li><strong>Linux first.</strong> The macOS builds have not been run on a Mac yet. On Windows, use WSL.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+<footer class="wrap">
+  <div class="logo"><Logo /></div>
+  <p>bloodmap is <a href={`${repo}/blob/main/LICENSE`}>MIT licensed</a>.</p>
+  <p><a href={repo}>Source on GitHub</a></p>
+</footer>
+
+<style>
+  .cols { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 3rem clamp(2rem, 6vw, 6rem); margin-top: 0.4rem; }
+  .cell { position: relative; margin-top: 1.8rem; }
+  .cell pre { line-height: 1.9; padding-right: 5rem; }
+  .cell button { position: absolute; top: 0.7rem; right: 0.7rem; padding: 0.3rem 0.75rem; border: 0; border-radius: 2px; background: #2b353b; font-size: 0.85rem; cursor: pointer; }
+  .cell button:hover { background: var(--cell-blood); color: #16060a; }
+  .after { margin-top: 1.3rem; color: var(--soft); }
+  .know { padding-top: 1.6rem; }
+  ul { margin: 1rem 0 0; padding: 0; list-style: none; }
+  li { padding: 0.85rem 0; border-top: 1px solid var(--edge); color: var(--soft); }
+  li strong { color: var(--ink); font-weight: 640; }
+  footer { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 1rem 2.5rem; padding-block: 2rem 3rem; font-size: 0.95rem; }
+  .logo { flex: 1 1 100%; }
+  .logo :global(svg) { display: block; width: min(100%, 78rem); height: auto; }
+  @media (max-width: 40rem) { .cell pre { padding: 3.2rem 1.15rem 1.15rem; } }
+  @media (max-width: 52rem) { .cols { grid-template-columns: minmax(0, 1fr); } .know { padding-top: 0; } }
+</style>
+
+<script>
+  const cell = document.querySelector("#install .cell")!, button = cell.querySelector("button")!;
+  button.addEventListener("click", async () => {
+    const text = cell.querySelector("pre")!.textContent!.replace(/^\$ /gm, "");
+    button.textContent = await navigator.clipboard.writeText(text).then(() => "Copied", () => "Select to copy");
+    setTimeout(() => (button.textContent = "Copy"), 1800);
+  });
+</script>

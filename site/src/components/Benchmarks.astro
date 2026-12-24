@@ -1,0 +1,83 @@
+---
+// Real repositories, as bench/run.sh measured them.
+type Result = { name: string; origin: string; files: number; lines: number; cold_ms: number; rss_mb: number; edit_ms: number; refs_ms: number; refs_answer_ms: number };
+const all = Object.values(import.meta.glob<Result>("../../../bench/results/*.json", { eager: true, import: "default" }));
+const label = (r: Result) => (r.name === "llvm-project" ? "llvm" : r.name);
+const rows = [...all].sort((a, b) => a.lines - b.lines);
+const big = rows.at(-1)!;
+const ms = (x: number) => (x >= 1000 ? `${(x / 1000).toFixed(x >= 9950 ? 0 : 1)} s` : `${x < 9.95 ? x.toFixed(1) : Math.round(x)} ms`);
+const count = (x: number) => (x >= 1e6 ? `${(x / 1e6).toFixed(1)}M` : x >= 1e5 ? `${Math.round(x / 1e3)}k` : x.toLocaleString("en-US"));
+const mem = (x: number) => (x >= 1000 ? `${(x / 1000).toFixed(1)} GB` : `${Math.round(x)} MB`);
+
+const W = 1100, H = 470, L = 62, R = 96, T = 24, B = 48;
+const lo = Math.log10(rows[0].lines * 0.75), hi = Math.log10(big.lines * 1.12), top = 5, low = 1;
+const X = (v: number) => L + ((Math.log10(v) - lo) / (hi - lo)) * (W - L - R);
+const Y = (v: number) => H - B - ((Math.log10(v) - low) / (top - low)) * (H - T - B);
+const yt: [number, string][] = [[10, "10 ms"], [100, "100 ms"], [1000, "1 s"], [10000, "10 s"], [100000, "100 s"]];
+const xt: [number, string][] = ([[1e5, "100k lines"], [1e6, "1M lines"], [1e7, "10M lines"], [1e8, "100M"]] as [number, string][]).filter(([v]) => Math.log10(v) >= lo && Math.log10(v) <= hi);
+const named = new Set(["vite", "django", "vscode", "linux", "llvm-project"]);
+---
+<section class="wrap" id="benchmarks">
+  <h2>From Vite to LLVM</h2>
+  <p class="lede">
+    {rows.length} open source repositories, up to {count(big.lines)} lines. The first index takes longer the more code there is.
+    After that, a whole <code>refs</code> command, start to exit, takes a fraction of a second.
+  </p>
+  <figure>
+    <div class="scroll" tabindex="0" role="region" aria-label="Chart">
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Scatter chart on log scales. First index time rises with lines of code; a whole refs command stays between ${ms(Math.min(...rows.map((r) => r.refs_ms)))} and ${ms(Math.max(...rows.map((r) => r.refs_ms)))}.`}>
+        {yt.map(([v, t]) => <><line x1={L} x2={W - R} y1={Y(v)} y2={Y(v)} class="grid" /><text x={L - 10} y={Y(v) + 4} text-anchor="end">{t}</text></>)}
+        {xt.map(([v, t]) => <text x={X(v)} y={H - 16} text-anchor="middle">{t}</text>)}
+        {rows.map((r) => (
+          <g>
+            <title>{`${r.origin}: first index ${ms(r.cold_ms)}, refs ${ms(r.refs_ms)}`}</title>
+            <line x1={X(r.lines)} x2={X(r.lines)} y1={Y(r.cold_ms)} y2={Y(r.refs_ms)} class="pair" />
+            <circle cx={X(r.lines)} cy={Y(r.cold_ms)} r="6.5" class="cold" />
+            <circle cx={X(r.lines)} cy={Y(r.refs_ms)} r="6.5" class="refs" />
+            {named.has(r.name) && <text x={X(r.lines)} y={Y(r.cold_ms) - 14} text-anchor={r.name === "linux" ? "end" : "middle"} class="who">{label(r)}</text>}
+          </g>
+        ))}
+        <text x={X(big.lines) + 14} y={Y(big.cold_ms) + 5} class="who">First index</text>
+        <text x={X(big.lines) + 14} y={Y(big.refs_ms) + 5} class="who red">refs</text>
+      </svg>
+    </div>
+  </figure>
+  <div class="scroll" tabindex="0" role="region" aria-label="Results table">
+    <table>
+      <thead><tr><th>Repository</th><th>Files</th><th>Lines</th><th>First index</th><th>Peak memory</th><th>After editing 3 files</th><th>Whole refs command</th><th>Answer alone</th></tr></thead>
+      <tbody>
+        {rows.map((r) => (
+          <tr><th scope="row"><a href={`https://github.com/${r.origin}`}>{r.origin}</a></th>
+            <td>{count(r.files)}</td><td>{count(r.lines)}</td><td>{ms(r.cold_ms)}</td><td>{mem(r.rss_mb)}</td><td>{ms(r.edit_ms)}</td><td>{ms(r.refs_ms)}</td><td>{ms(r.refs_answer_ms)}</td></tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+  <p class="note">
+    Measured on a shared, noisy 6-CPU VPS with files already in memory. Every command checks each file for changes before it
+    answers, and that check is most of the wait. The goal was to re-index home-assistant within 15 ms; it takes longer than that.
+    <a href="https://github.com/codeatspeed/bloodmap/blob/main/BENCHMARKS.md">Method, misses and accuracy</a>
+  </p>
+</section>
+
+<style>
+  figure { margin: 3rem 0 2.5rem; }
+  .scroll { overflow-x: auto; }
+  svg { display: block; width: 100%; min-width: 44rem; height: auto; }
+  svg text { fill: var(--soft); font-size: 13px; }
+  svg .who { fill: var(--ink); font-weight: 620; font-size: 14px; }
+  svg .red { fill: var(--blood); }
+  .grid { stroke: var(--edge); stroke-width: 1; }
+  .pair { stroke: rgb(var(--vessel) / 0.22); stroke-width: 1.5; }
+  .cold { fill: var(--ink); }
+  .refs { fill: var(--blood); }
+  table { width: 100%; min-width: 56rem; border-collapse: collapse; font-size: 0.95rem; font-variant-numeric: tabular-nums; }
+  th, td { padding: 0.6rem 0 0.6rem 1.2rem; text-align: right; font-weight: 400; border-bottom: 1px solid var(--edge); white-space: nowrap; }
+  th:first-child { padding-left: 0; text-align: left; }
+  thead th { color: var(--soft); font-size: 0.88rem; border-color: var(--ink); vertical-align: bottom; }
+  tbody th { font-weight: 600; }
+  tbody th a { text-decoration: none; }
+  tbody th a:hover { text-decoration: underline; }
+  td:nth-child(7) { color: var(--blood); font-weight: 620; }
+  .note { max-width: 46rem; margin-top: 1.5rem; font-size: 0.95rem; color: var(--soft); }
+</style>

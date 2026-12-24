@@ -1,0 +1,72 @@
+/* Angiogram film: grey light, dark vessels, and one red that only ever marks what a query reached.
+   "Inverted" is the same film as a negative. */
+:root {
+  --film: #cdd3d6;
+  --lit: #dfe3e5;
+  --edge: #aab3b8;
+  --ink: #12181c;
+  --soft: #465158;
+  --vessel: 22 30 35;
+  --blood: #b80f2a;
+  --blood-rgb: 184 15 42;
+  --cell: #101619;
+  --cell-ink: #d5dcdf;
+  --cell-soft: #86939a;
+  --cell-blood: #ff5a6c;
+  color-scheme: light;
+  --wide: 78rem;
+  --pad: clamp(1.1rem, 4vw, 3.5rem);
+  --mono: "Commit Mono", ui-monospace, monospace;
+}
+:root[data-film="negative"] {
+  --film: #0e1417;
+  --lit: #172025;
+  --edge: #33414a;
+  --ink: #e6ecee;
+  --soft: #9babb3;
+  --vessel: 196 212 219;
+  --blood: #ff4a60;
+  --blood-rgb: 255 74 96;
+  --cell: #060a0c;
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { background: var(--film); scroll-behavior: smooth; }
+body {
+  margin: 0;
+  color: var(--ink);
+  background: var(--film);
+  font: 400 1.0625rem/1.55 "Archivo Variable", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+h1, h2 {
+  margin: 0;
+  font-weight: 740;
+  font-stretch: 68%;
+  letter-spacing: -0.012em;
+  line-height: 0.94;
+  text-wrap: balance;
+}
+h2 { font-size: clamp(2.3rem, 5.4vw, 4.4rem); }
+h3 { margin: 0; font-size: 1.3rem; font-weight: 640; font-stretch: 88%; line-height: 1.2; }
+p { margin: 0; text-wrap: pretty; }
+a { color: inherit; text-underline-offset: 0.2em; text-decoration-thickness: 1px; }
+a:hover { color: var(--blood); }
+code, pre, kbd, samp { font-family: var(--mono); font-size: 0.875em; font-variant-ligatures: none; }
+button, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--blood); outline-offset: 3px; }
+::selection { background: var(--blood); color: #fff; }
+
+.wrap { width: 100%; max-width: calc(var(--wide) + 2 * var(--pad)); margin-inline: auto; padding-inline: var(--pad); }
+section.wrap { padding-block: clamp(3.5rem, 7vw, 6.5rem); }
+.lede { max-width: 38rem; margin-top: 1.4rem; font-size: clamp(1.08rem, 1.5vw, 1.25rem); line-height: 1.5; color: var(--soft); }
+.lede strong { color: var(--ink); font-weight: 600; }
+
+/* Program output. */
+.cell { background: var(--cell); color: var(--cell-ink); border-radius: 3px; }
+.cell pre { margin: 0; padding: 1rem 1.15rem 1.15rem; overflow-x: auto; font-size: 0.8125rem; line-height: 1.6; tab-size: 2; }
+.cell .loc { color: var(--cell-soft); }
+.cell .hit { color: var(--cell-blood); }
+
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }

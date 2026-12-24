@@ -1,0 +1,44 @@
+---
+// Every line of one real file, with the ones `bloodmap read` returned.
+import session from "../data/session.json";
+import strip from "../data/strip.json";
+const read = session.find((s) => s.cmd[0] === "read")!;
+const n = strip.lines.length, longest = 120, tall = 260;
+const bars = strip.lines.map((len, i) => ({ x: i + 0.5, h: Math.max(2, (Math.min(len, longest) / longest) * tall), on: i + 1 >= strip.from && i + 1 <= strip.to }));
+const path = (on: boolean) => bars.filter((b) => b.on === on).map((b) => `M${b.x} ${tall}v${-b.h.toFixed(0)}`).join("");
+const count = (x: number) => x.toLocaleString("en-US");
+---
+<section class="wrap" id="lines">
+  <h2>{strip.to - strip.from + 1} lines out of {n}</h2>
+  <p class="lede">
+    Below is hono’s <code>{strip.path}</code>, one bar for each line. An agent changing
+    <code>c.redirect()</code> would normally open all of it. bloodmap returns the method in red and the file’s imports.
+  </p>
+  <figure>
+    <svg viewBox={`0 0 ${n} ${tall}`} preserveAspectRatio="none" role="img" aria-label={`${n} bars, one per line of the file. Lines ${strip.from} to ${strip.to} are highlighted.`}>
+      <path d={path(false)} class="rest" />
+      <path d={path(true)} class="on" />
+    </svg>
+    <div class="mark" style={`--at:${((strip.from + strip.to) / 2 / n) * 100}%`}>lines {strip.from}–{strip.to}</div>
+  </figure>
+  <dl>
+    <div><dt>Reading the file</dt><dd>{count(strip.tokens)} <span>tokens</span></dd></div>
+    <div class="ours"><dt><code>bloodmap read Context.redirect</code></dt><dd>{count(read.tokens)} <span>tokens</span></dd></div>
+  </dl>
+  <p class="note">Tokens are estimated at four bytes each.</p>
+</section>
+
+<style>
+  figure { margin: clamp(2.5rem, 6vw, 4.5rem) 0 0; }
+  svg { display: block; width: 100%; height: clamp(9rem, 22vw, 17rem); border-bottom: 1px solid var(--ink); overflow: visible; }
+  path { stroke-width: 0.62; fill: none; }
+  .rest { stroke: rgb(var(--vessel) / 0.42); }
+  .on { stroke: var(--blood); stroke-width: 1; }
+  .mark { width: max-content; margin-left: var(--at); transform: translateX(-100%); padding-top: 0.5rem; color: var(--blood); font-size: 0.95rem; font-weight: 600; }
+  dl { display: flex; flex-wrap: wrap; gap: 1.5rem clamp(2.5rem, 8vw, 7rem); margin: 2rem 0 0; }
+  dt { color: var(--soft); }
+  dd { margin: 0.15rem 0 0; font-size: clamp(2.6rem, 6vw, 4.8rem); font-weight: 740; font-stretch: 68%; line-height: 1; letter-spacing: -0.01em; }
+  dd span { font-size: 1.1rem; font-weight: 500; font-stretch: 88%; letter-spacing: 0; color: var(--soft); }
+  .ours dd { color: var(--blood); }
+  .note { margin-top: 1.4rem; font-size: 0.9rem; color: var(--soft); }
+</style>
