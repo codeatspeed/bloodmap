@@ -60,6 +60,12 @@ priv fn symbols_in(mut db: bsqlite.Database, path: str) -> Vec<Row> needs { std.
     rows_of(db.query_params("SELECT $COLUMNS FROM (SELECT * FROM symbols WHERE file_id = ?1) s JOIN files f ON f.id = s.file_id ORDER BY s.start_line", [.Int(id)])?)
 }
 
+/// `path` as the index spells it, when it has the file under another spelling.
+priv fn indexed_path(mut ix: Index, path: str) -> str needs { std.sys.Fs, MacPaths } fails { bsqlite.Error } {
+    let known = ix.db.query_params("SELECT 1 FROM files WHERE path = ?1", [bsqlite.OwnedVal.text(path)])?
+    if known.len() > 0 { path.clone() } else { disk_spelling(ix.path, path) }
+}
+
 /// Whether `path` is `pkg` or under it. An empty `pkg` holds everything.
 pub fn in_pkg(path: str, pkg: str) -> bool {
     pkg.len() == 0 || (path.starts_with(pkg) && (path.len() == pkg.len() || path.byte(pkg.len()) == '/'))
@@ -310,8 +316,9 @@ priv fn path_matches(path: str, want: str) -> bool {
 
 /// The import header and exact lines of one symbol. Prints the candidates instead when `target`
 /// could mean symbols in several files.
-pub fn cmd_read(mut ix: Index, target: str, mut o: Out) -> bool needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error } {
+pub fn cmd_read(mut ix: Index, target: str, mut o: Out) -> bool needs { std.sys.Fs, std.os.Libc, MacPaths } fails { bsqlite.Error } {
     let (file, sym) = split_target(target)
+    if file.len() > 0 { file = indexed_path(mut ix, file)? }
     let all = resolve(mut ix.db, sym)?
     let rows: Vec<Row> = []
     let exact = false
@@ -560,21 +567,23 @@ priv fn git_diff(root: str, args: Vec<str>) -> Option<str> needs { std.sys.Proce
 priv const MAX_CALLERS: u64 = 20
 
 /// The symbols a git diff touches, each with the places that use it.
-pub fn cmd_diff_ctx(mut ix: Index, opt: Options, mut o: Out) -> bool needs { std.sys.Fs, std.sys.Process } fails { bsqlite.Error } {
+pub fn cmd_diff_ctx(mut ix: Index, opt: Options, mut o: Out) -> bool needs { std.sys.Fs, std.sys.Process, MacPaths } fails { bsqlite.Error } {
     let diff = git_diff(ix.path, if opt.staged { ["--cached"] } else { ["HEAD"] })
     // Before the first commit there is no HEAD to compare with.
     if diff is .None { diff = git_diff(ix.path, []) }
     if diff is .None { o.fault = .Some(Fault.Usage("git diff failed; is this a git repository?")); return false }
     let touched: Vec<Row> = []
     let loose: Vec<str> = []
-    let path = ""
+    // The file as git spells it, and as the index does.
+    let (named, path) = ("", "")
     let rows: Vec<Row> = []
     for h in parse_diff(diff ?? "") {
-        if !in_pkg(h.path, opt.pkg) { continue }
-        if h.path != path {
-            path = h.path.clone()
+        if h.path != named {
+            named = h.path.clone()
+            path = indexed_path(mut ix, named)?
             rows = symbols_in(mut ix.db, path)?
         }
+        if !in_pkg(path, opt.pkg) { continue }
         let to = if h.count == 0 { h.start } else { h.start + h.count - 1 }
         let any = false
         for r in rows {
@@ -588,7 +597,7 @@ pub fn cmd_diff_ctx(mut ix: Index, opt: Options, mut o: Out) -> bool needs { std
             for t in touched { if t.path == r.path && t.start == r.start && t.name == r.name { dup = true } }
             if !dup { touched.push(r.clone()) }
         }
-        if !any && !loose.contains(h.path) { loose.push(h.path.clone()) }
+        if !any && !loose.contains(path) { loose.push(path.clone()) }
     }
     if o.json { o.item(); o.open("symbols") }
     for r in touched {

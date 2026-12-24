@@ -3,7 +3,8 @@
 #
 #   scripts/build-release.sh [linux-x64] [linux-arm64] [darwin-arm64] [darwin-x64]
 #
-# With no arguments it builds all four. `blood` and clang/lld 18 or later must be on PATH, and:
+# With no arguments it builds all four. `blood` and clang/lld 18 or later must be on PATH. On a Mac
+# the darwin targets need only the Xcode command line tools, and use Apple's linker. Also set:
 #   MUSL_X64     a musl sysroot for x86-64          (linux-x64)
 #   MUSL_ARM64   a musl sysroot for arm64           (linux-arm64)
 #   GCC_ARM64    the directory of aarch64 libgcc.a  (linux-arm64)
@@ -14,6 +15,9 @@ cd "$(dirname "$0")/.."
 root=$PWD
 export BLOOD_CC="$root/scripts/link-cc.sh" BLOOD_CPU=generic
 flags="--release --opt z"
+
+# macOS has no lld, and Apple's linker also signs what it links.
+if [ "$(uname -s)" = Darwin ]; then darwin_ld=; else darwin_ld=-fuse-ld=lld; fi
 
 # Compiles musl-fast.c, or its test, for a target: musl_cc <arch> <sysroot> <source> <output> [flags]
 musl_cc() {
@@ -47,7 +51,8 @@ for t in ${*:-linux-x64 linux-arm64 darwin-arm64 darwin-x64}; do
       BLOODMAP_LINK_FLAGS="$work/fast.o -B$GCC_ARM64 -L$GCC_ARM64" BLOOD_MUSL_SYSROOT=$MUSL_ARM64 \
         blood build $flags --lto full --target aarch64-unknown-linux-musl -o "$out" ;;
     darwin-arm64)
-      BLOODMAP_LINK_FLAGS="-isysroot $MACOS_SDK" blood build $flags --lto full --target aarch64-apple-darwin -o "$out" ;;
+      BLOODMAP_LD=$darwin_ld BLOODMAP_LINK_FLAGS="-isysroot $MACOS_SDK" \
+        blood build $flags --lto full --target aarch64-apple-darwin -o "$out" ;;
     darwin-x64)
       # `blood build` cannot link this target; see REPRO.md.
       blood build --release --target x86_64-apple-darwin --emit ir -o ir
@@ -58,7 +63,7 @@ for t in ${*:-linux-x64 linux-arm64 darwin-arm64 darwin-x64}; do
       find ir -name '*.ll' -print | xargs -P "$(getconf _NPROCESSORS_ONLN)" -I{} \
         clang --target=x86_64-apple-macosx15 -Wno-override-module -flto=full -Oz -march=x86-64-v2 -c -x ir {} -o {}.o
       find ir -name '*.o' >objects
-      clang --target=x86_64-apple-macosx15 -isysroot "$MACOS_SDK" -fuse-ld=lld -flto=full -Oz -Wl,-dead_strip -Wl,-x @objects -o "$out" ;;
+      clang --target=x86_64-apple-macosx15 -isysroot "$MACOS_SDK" $darwin_ld -flto=full -Oz -Wl,-dead_strip -Wl,-x @objects -o "$out" ;;
     *) echo "unknown target: $t" >&2; exit 2 ;;
   esac
   cd "$root"

@@ -31,8 +31,25 @@ It is not on npm yet. Build it with [Blood](https://github.com/anomalyco/blood) 
 
 ```sh
 git clone https://github.com/codeatspeed/bloodmap && cd bloodmap
+blood pkg fetch                      # once, for the libraries it uses
 blood build --release -o bloodmap
 ```
+
+### On a Mac
+
+You need Apple silicon and macOS 15 or later. Install Apple's command line tools and Blood first:
+
+```sh
+xcode-select --install               # clang, if you don't have it
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+sh install.sh --version 0.0.20       # installs into ~/.blood
+export PATH="$HOME/.blood/bin:$PATH"
+```
+
+Then clone and build as above, and put the result on your `PATH`, for example with
+`sudo cp bloodmap /usr/local/bin/`. A binary you build yourself runs without any security prompt. One
+that you download in a browser is blocked, because it is not notarized by Apple; if you trust it, run
+`xattr -d com.apple.quarantine bloodmap` before you first start it.
 
 Then run `bloodmap init --agent` in your project to teach your agents the commands.
 
@@ -73,8 +90,8 @@ been measured against a reference parser. The counts are in [bench/README.md](be
 | home-assistant/core | 31,887 | 7,537,645 | 3.87 s | 115 ms | 99 ms | 22 ms | 165 MB |
 | torvalds/linux | 97,978 | 45,172,379 | 24.93 s | 191 ms | 144 ms | 12 ms | 946 MB |
 
-Measured on a shared 6-CPU VPS. Every command first checks each file for changes, which is most of its
-time in a large repository. The goal of re-indexing home-assistant within 15 ms is **not met**.
+Measured on a shared 6-CPU VPS running Linux. There are [figures for a Mac](BENCHMARKS.md#macos) too.
+Every command first checks each file for changes, which is most of its time in a large repository. The goal of re-indexing home-assistant within 15 ms is **not met**.
 [BENCHMARKS.md](BENCHMARKS.md) has all ten repositories, the method and the misses.
 
 ## What to know before relying on it
@@ -94,9 +111,13 @@ time in a large repository. The goal of re-indexing home-assistant within 15 ms 
 
 ## Platforms
 
-Linux x64 and arm64 (static binaries), and macOS 15 or later on Apple silicon and Intel. The macOS
-binaries are cross-compiled and **have not been run on a Mac yet**. Windows is not supported; use
-WSL. Details are in [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md).
+- **Linux** x64 and arm64, as static binaries.
+- **macOS on Apple silicon**, 15 or later. Tested on an M2 with macOS 27.0.1.
+- **macOS on Intel**: a binary can be built, but **it has never been run**. Blood itself does not run on
+  Intel Macs, so it has to be built on another machine.
+- **Windows** is not supported; use WSL.
+
+Details are in [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md).
 
 ## How it works
 

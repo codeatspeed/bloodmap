@@ -1,0 +1,23 @@
+{
+ "name": "home-assistant",
+ "commit": "405d451f",
+ "origin": "home-assistant/core",
+ "files": 31887,
+ "symbols": 219680,
+ "edges": 2971318,
+ "lines": 7537645,
+ "db_mb": 296.9,
+ "symbol": "HomeAssistant",
+ "cold_ms": 1050.0,
+ "rss_mb": 214.0,
+ "touch_ms": 50.1,
+ "edit_ms": 59.2,
+ "map_ms": 48.6,
+ "sym_ms": 49.9,
+ "refs_ms": 52.5,
+ "read_ms": 48.4,
+ "map_answer_ms": 0.5,
+ "sym_answer_ms": 1.6,
+ "refs_answer_ms": 4.2,
+ "read_answer_ms": 0.3
+}

@@ -1,0 +1,23 @@
+{
+ "name": "vite",
+ "commit": "e4ab1de",
+ "origin": "vitejs/vite",
+ "files": 2971,
+ "symbols": 6244,
+ "edges": 67808,
+ "lines": 178367,
+ "db_mb": 6.2,
+ "symbol": "defineConfig",
+ "cold_ms": 80.0,
+ "rss_mb": 22.1,
+ "touch_ms": 10.2,
+ "edit_ms": 15.4,
+ "map_ms": 9.5,
+ "sym_ms": 9.5,
+ "refs_ms": 10.1,
+ "read_ms": 9.4,
+ "map_answer_ms": 0.5,
+ "sym_answer_ms": 0.2,
+ "refs_answer_ms": 0.9,
+ "read_answer_ms": 0.3
+}

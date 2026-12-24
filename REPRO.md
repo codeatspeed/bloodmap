@@ -40,4 +40,5 @@ done
 clang --target=x86_64-apple-macosx15 -isysroot "$SDK" -fuse-ld=lld -flto=full irout/*.o -o r-x64
 ```
 
-This links a valid x86-64 Mach-O. It has not been run on a Mac.
+On a Mac, leave out `-fuse-ld=lld` to use Apple's linker. Either way this links a valid x86-64 Mach-O. It has
+never been run: the Mac it was built on has no Rosetta.
