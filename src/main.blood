@@ -8,7 +8,7 @@ priv const HELP: str = r#"bloodmap: structural codebase index for AI agents. Syn
   bloodmap map [--budget 4000] [--pkg <dir>]     ranked exported signatures, cut to a token budget
   bloodmap sym <query> [--pkg <dir>] [--limit 20]  fuzzy symbol search: path:start-end | kind | signature
   bloodmap read <file:symbol> | <symbol>         one symbol's source plus the file's imports
-  bloodmap refs <symbol> [--pkg <dir>] [--limit N] every caller, importer and mention
+  bloodmap refs <symbol> [--pkg <dir>] [--limit 100]  callers, importers and mentions; 0 lists all
   bloodmap diff-ctx [--staged] [--pkg <dir>]     symbols touched by the git diff, and their callers
   bloodmap init --agent                          teach agents these commands in AGENTS.md or CLAUDE.md
   bloodmap index [--force]                       sync only, and print what was done
@@ -59,7 +59,8 @@ pub fn parse_args(argv: [str]) -> Args fails { Fault } {
             "--agent" => a.agent = true
             "--time" => a.time = true
             "--budget" => a.opt.budget = number(flag, value)?
-            "--limit" => { a.opt.limit = number(flag, value)?; a.limit_set = true }
+            // 0 means no limit.
+            "--limit" => { a.opt.limit = if value == "0" { 0 } else { number(flag, value)? }; a.limit_set = true }
             "--pkg" => a.opt.pkg = clean_path(value)
             "--root" => a.root = value
             "--help" | "-h" => a.command = "help"
@@ -135,10 +136,12 @@ priv fn run(a: Args, mut o: Out) -> u8
 
 priv fn answer(a: Args, operand: str, mut ix: Index, mut o: Out) -> bool needs { std.sys.Fs, std.sys.Process, std.os.Libc } fails { bsqlite.Error } {
     let refs_opt = a.opt.clone()
-    if !a.limit_set { refs_opt.limit = 0 }
+    if !a.limit_set { refs_opt.limit = 100 }
+    let sym_opt = a.opt.clone()
+    if sym_opt.limit == 0 { sym_opt.limit = 1_000_000 }
     match a.command {
         "map" => cmd_map(mut ix, a.opt, mut o)?
-        "sym" => cmd_sym(mut ix, operand, a.opt, mut o)?
+        "sym" => cmd_sym(mut ix, operand, sym_opt, mut o)?
         "read" => cmd_read(mut ix, operand, mut o)?
         "refs" => cmd_refs(mut ix, operand, refs_opt, mut o)?
         "diff-ctx" => cmd_diff_ctx(mut ix, a.opt, mut o)?

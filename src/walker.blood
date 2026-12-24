@@ -3,8 +3,9 @@
 namespace bloodmap
 
 /// One indexed file. `off..off + len` is its root-relative path in `Tree.paths`, NUL-terminated.
+/// `hash` is its `content_hash` when it was parsed, or 0 when that is not known.
 @derive(Copy)
-pub struct FileRec { off: u32, len: u32, mtime: i64, size: u64, lang: Lang }
+pub struct FileRec { off: u32, len: u32, mtime: i64, size: u64, hash: u64, lang: Lang }
 
 /// A directory or ignore file whose change means the set of files may have changed.
 @derive(Copy)
@@ -105,7 +106,7 @@ priv fn visit(root: std.os.DirFd, rig: walk.RootIgnore, pool: Pool, move job: Jo
         if is_dir { if depth < 256 { b.subs.push(walk.join_path_cstr(path, leaf)) }; continue }
         let st = try { dir.fstatat_bytes(leaf, std.os.AT_SYMLINK_NOFOLLOW)? } catch { std.os.Errno { .. } => continue }
         let (off, len) = out.push_path(rel, leaf)
-        out.files.push(FileRec { off, len, mtime: mtime_of(st), size: std.sys.stat_size(st).to_u64(), lang: lang_of(leaf) })
+        out.files.push(FileRec { off, len, mtime: mtime_of(st), size: std.sys.stat_size(st).to_u64(), hash: 0, lang: lang_of(leaf) })
     }
 
     let n = b.subs.len()

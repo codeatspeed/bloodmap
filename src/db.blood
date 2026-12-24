@@ -10,7 +10,7 @@ namespace bloodmap
 
 pub const DIR: str = ".bloodmap"
 /// Bump whenever the schema or what the parser records changes.
-pub const FORMAT: u32 = 1
+pub const FORMAT: u32 = 2
 
 pub enum Fault { Os { what: str, code: i32 }, Sql(bsqlite.Error), Usage(str) }
 
@@ -132,7 +132,15 @@ pub fn open_index(root: str, force: bool) -> Index needs { std.sys.Fs, std.sys.E
 }
 
 /// What has to happen before the index matches the disk.
-priv enum Plan { Clean, Rebuild(Tree), Update { tree: Tree, dirty: Vec<u32>, added: bool, removed: Vec<str>, churn: u32 } }
+priv enum Plan {
+    Clean
+    /// Files were touched, but nothing in the index is out of date.
+    Touched { snap: Snapshot, files: Vec<Dirty> }
+    /// The same, when directories changed too.
+    Settled { tree: Tree, churn: u32 }
+    Rebuild(Tree)
+    Update { tree: Tree, dirty: Vec<u32>, added: bool, removed: Vec<str>, churn: u32 }
+}
 
 priv fn sync_and_open(root: str, dir: str, fd: std.os.DirFd, lock: std.os.Fd, force: bool) -> (bsqlite.Database, SyncStats)
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys } fails { Fault } {
@@ -155,6 +163,8 @@ priv fn sync_and_open(root: str, dir: str, fd: std.os.DirFd, lock: std.os.Fd, fo
     }
     match move plan {
         .Clean => ()
+        .Touched { snap, files } => try { patch_times(dir, snap, files)? } catch { std.os.Errno { code, .. } => fail Fault.Os { what: "cannot write the index in $dir", code } }
+        .Settled { tree, churn } => try { save_snapshot(dir, tree, churn)? } catch { std.os.Errno { code, .. } => fail Fault.Os { what: "cannot write the index in $dir", code } }
         .Rebuild(t) => rebuild(dir, fd, move t, mut stats)?
         .Update { tree, dirty, added, removed, churn } => {
             stats.parsed = dirty.len()
@@ -195,11 +205,17 @@ priv fn walk_root(root: str, fd: std.os.DirFd) -> Tree needs { std.sys.Fs, std.s
     t
 }
 
+/// Past this many files with new times, reading each to see whether it changed could cost more than
+/// a rebuild.
+priv const MAX_COMPARED: u64 = 1000
+
+priv const CLOCK_TICK: i64 = 10_000_000
+
 /// File systems stamp times from a clock that ticks every few milliseconds, so something changed
 /// just before the sync could change again without its time moving. Forgetting its time makes the
 /// next sync look at it once more.
 priv fn distrust_recent(mut t: Tree, since: i64) {
-    let limit = since - 10_000_000
+    let limit = since - CLOCK_TICK
     for i in 0..t.watch.len() { if t.watch[i].mtime > limit { t.watch[i].mtime = -1 } }
     for i in 0..t.files.len() { if t.files[i].mtime > limit { t.files[i].mtime = -1 } }
 }
@@ -223,13 +239,24 @@ priv fn plan_sync(root: str, dir: str, fd: std.os.DirFd, mut stats: SyncStats) -
     stats.files = snap.files
     if !ch.set_changed && ch.dirty.len() == 0 { return .Clean }
     let before = snap.tree()
+    let buf = std.bytes.Bytes.new()
     if !ch.set_changed {
         let dirty: Vec<u32> = []
+        let few = ch.dirty.len() <= MAX_COMPARED
+        let touched: Vec<Dirty> = []
         for d in ch.dirty {
+            let old = before.files[d.file.to_u64()]
+            if few && old.size == d.size && same_contents(fd, before, d.file, mut buf) {
+                let mtime = if d.mtime > since - CLOCK_TICK { -1 } else { d.mtime }
+                before.files[d.file.to_u64()].mtime = mtime
+                touched.push(Dirty { mtime, ..d })
+                continue
+            }
             before.files[d.file.to_u64()].mtime = d.mtime
             before.files[d.file.to_u64()].size = d.size
             dirty.push(d.file)
         }
+        if dirty.len() == 0 { return .Touched { snap, files: touched } }
         distrust_recent(mut before, since)
         let after = snap.churn + dirty.len().to_u32()
         if rebuild_is_cheaper(before.files.len(), dirty.len()) || too_stale(before.files.len(), after) { return .Rebuild(walk_root(root, fd)) }
@@ -240,6 +267,7 @@ priv fn plan_sync(root: str, dir: str, fd: std.os.DirFd, mut stats: SyncStats) -
     let dirty: Vec<u32> = []
     let removed: Vec<str> = []
     let (added, manifests) = (false, false)
+    let compared: u64 = 0
     let (i, k): (u64, u64) = (0, 0)
     while i < before.files.len() || k < now.files.len() {
         let c: Ordering = if i == before.files.len() { .Greater } else if k == now.files.len() { .Less } else { std.bytes.cmp(before.path(i), now.path(k)) }
@@ -257,12 +285,15 @@ priv fn plan_sync(root: str, dir: str, fd: std.os.DirFd, mut stats: SyncStats) -
             }
             .Equal => {
                 let (a, b) = (before.files[i], now.files[k])
-                if a.mtime != b.mtime || a.size != b.size { dirty.push(k.to_u32()) } else { now.files[k].lang = a.lang }
+                // Two distrusted times are both -1, which says nothing.
+                let same = a.size == b.size && ((a.mtime == b.mtime && a.mtime >= 0) || (compared < MAX_COMPARED && { compared += 1; same_contents(fd, before, i.to_u32(), mut buf) }))
+                if same { now.files[k].lang = a.lang; now.files[k].hash = a.hash } else { dirty.push(k.to_u32()) }
                 i += 1
                 k += 1
             }
         }
     }
+    if dirty.len() + removed.len() == 0 { return .Settled { tree: now, churn: snap.churn } }
     let after = snap.churn + dirty.len().to_u32() + removed.len().to_u32()
     // A new or removed manifest can move other files to another package.
     if manifests || rebuild_is_cheaper(now.files.len(), dirty.len() + removed.len()) || too_stale(now.files.len(), after) { return .Rebuild(now) }
@@ -358,6 +389,7 @@ priv fn write_update(mut db: bsqlite.Database, mut t: Tree, parts: Vec<Parsed>, 
             while s1 < unit.syms.len() && unit.syms[s1].file == s.file { s1 += 1 }
             while e1 < unit.edges.len() && unit.edges[e1].file == s.file { e1 += 1 }
             let i = s.file.to_u64()
+            t.files[i].hash = s.hash
             if s.binary { t.files[i].lang = .Binary }
             let f = t.files[i]
             let row: Vec<bsqlite.OwnedVal> = [

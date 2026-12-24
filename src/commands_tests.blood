@@ -175,3 +175,37 @@ test "targets, paths and arguments" {
     assert a.command == "sym" && a.operands == ["query"] && a.opt.limit == 5 && a.opt.pkg == "web" && a.opt.json
     for bad in [["map", "--budget", "0"], ["map", "--budget", "x"], ["map", "--nope", "1"]] { assert (try parse_args(bad)) is .Err(_) }
 }
+
+/// Overwrites a file in place, which leaves its directory's time alone.
+priv fn overwrite(root: str, path: str, text: str) needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = std.os.open("$root/$path", std.os.O_WRONLY | std.os.O_TRUNC, 0)?
+    let r = try std.os.write_all(fd, text)
+    std.os.close_quiet(move fd)
+    if r is .Err(e) { fail e }
+}
+
+/// How many files a sync parsed, or 999 when it failed.
+priv fn parsed(root: str) -> u64 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys } {
+    let opened = try open_index(root, false)
+    match move opened { .Ok(ix) => { let n = ix.stats.parsed; ix.close(); n }, .Err(_) => 999 }
+}
+
+test "a file with a new time but the same contents is not parsed again" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        let root = sample("touch")?
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        let log = "export function log(message: string): void {\n  console.info(message)\n}\n"
+        assert parsed(root) > 0
+        assert parsed(root) == 0
+        overwrite(root, "packages/core/src/log.ts", log)?
+        assert parsed(root) == 0
+        // A new file under the same name changes the directory too.
+        put(root, "packages/core/src/log.ts", log)?
+        assert parsed(root) == 0
+        // An edit that keeps the size is still an edit.
+        overwrite(root, "packages/core/src/log.ts", "export function tag(message: string): void {\n  console.info(message)\n}\n")?
+        assert parsed(root) == 1
+        assert ask(root, "sym", "tag", PLAIN).starts_with("packages/core/src/log.ts:1-3")
+        assert parsed(root) == 0
+    }
+}

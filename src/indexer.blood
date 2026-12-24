@@ -3,7 +3,7 @@ namespace bloodmap
 
 /// What reading one file found besides its symbols.
 @derive(Copy)
-pub struct Stat { file: u32, lines: u32, binary: bool }
+pub struct Stat { file: u32, lines: u32, binary: bool, hash: u64 }
 
 pub struct Parsed { unit: Unit, stats: Vec<Stat> }
 
@@ -30,7 +30,7 @@ priv fn parse_worker(root: std.os.DirFd, t: Tree, which: Vec<u32>, next: std.syn
             let head = buf.view_range(0, std.num.min(buf.len(), 8000))
             let binary = !ok || std.bytes.count_byte(head, 0) > 0
             let lines: u32 = if binary { 0 } else if buf.len() > MAX_SCAN_BYTES { line_count(buf.view_of()) } else { p.parse(buf.view_of(), rec.lang, f) }
-            stats.push(Stat { file: f, lines, binary })
+            stats.push(Stat { file: f, lines, binary, hash: if ok && buf.len() == rec.size { content_hash(buf.view_of()) } else { 0 } })
         }
     }
     let Parser { unit, .. } = move p
@@ -51,6 +51,33 @@ priv fn read_into(root: std.os.DirFd, t: Tree, f: FileRec, mut buf: std.bytes.By
     }
 }
 
+/// A 64-bit hash of a file's bytes, never 0. It only has to tell an edit from a `touch`.
+@overflow(wrap)
+pub fn content_hash(d: [u8]) -> u64 {
+    let h: u64 = 0x9E37_79B9_7F4A_7C15 ^ d.len()
+    let i: u64 = 0
+    while i + 8 <= d.len() {
+        h = (h ^ load_u64(d, i)) * 0xFF51_AFD7_ED55_8CCD
+        h = h ^ (h >> 32)
+        i += 8
+    }
+    while i < d.len() {
+        h = (h ^ d[i].to_u64()) * 0xFF51_AFD7_ED55_8CCD
+        h = h ^ (h >> 32)
+        i += 1
+    }
+    if h == 0 { 1 } else { h }
+}
+
+/// Whether file `i` of `t` still has the contents it was indexed with.
+pub fn same_contents(root: std.os.DirFd, t: Tree, i: u32, mut buf: std.bytes.Bytes) -> bool needs { std.os.Libc } {
+    let f = t.files[i.to_u64()]
+    if f.hash == 0 { return false }
+    buf.clear()
+    let ok = try { read_into(root, t, f, mut buf)?; true } catch { std.os.Errno { .. } => false }
+    ok && buf.len() == f.size && content_hash(buf.view_of()) == f.hash
+}
+
 /// Joins the workers' units, rewriting their name ids to ids in one shared table.
 pub fn join_units(move t: Tree, move parts: Vec<Parsed>) -> Model {
     let files = t.files.len()
@@ -61,6 +88,7 @@ pub fn join_units(move t: Tree, move parts: Vec<Parsed>) -> Model {
         let Parsed { unit, stats } = move part
         for s in stats {
             lines[s.file.to_u64()] = s.lines
+            t.files[s.file.to_u64()].hash = s.hash
             if s.binary { t.files[s.file.to_u64()].lang = .Binary }
         }
         let ids: Vec<u32> = Vec.filled(unit.names.len(), NONE)

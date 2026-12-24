@@ -110,7 +110,7 @@ priv fn belongs_to(mut db: bsqlite.Database, r: Row, outer: str) -> bool needs {
 priv fn resolve(mut db: bsqlite.Database, query: str) -> Vec<Row> needs { std.sys.Fs } fails { bsqlite.Error } {
     let (outer, name) = split_name(query)
     let out: Vec<Row> = []
-    for r in rows_named(mut db, [name])? { if belongs_to(mut db, r, outer)? { out.push(r.clone()) } }
+    for r in rows_named(mut db, [name], ALL)? { if belongs_to(mut db, r, outer)? { out.push(r.clone()) } }
     out
 }
 
@@ -131,10 +131,11 @@ pub fn cmd_sym(mut ix: Index, query: str, opt: Options, mut o: Out) -> bool need
     let found: u64 = 0
     // With a filter, many matching names may lie outside it.
     let names = search_names(ix.path, name, if opt.pkg.len() > 0 || outer.len() > 0 { 400 } else { opt.limit })
+    let every = opt.pkg.len() > 0 || outer.len() > 0
     let from: u64 = 0
     while from < names.len() && found < opt.limit {
         let to = std.num.min(from + 20, names.len())
-        for r in rows_named(mut ix.db, names[from..to])? {
+        for r in rows_named(mut ix.db, names[from..to], if every { ALL } else { opt.limit - found })? {
             if found >= opt.limit { break }
             if !in_pkg(r.path, opt.pkg) || !belongs_to(mut ix.db, r, outer)? { continue }
             o.symbol(r)
@@ -146,26 +147,41 @@ pub fn cmd_sym(mut ix: Index, query: str, opt: Options, mut o: Out) -> bool need
     found > 0
 }
 
-/// The symbols with each of `names` in turn.
-priv fn rows_named(mut db: bsqlite.Database, names: [str]) -> Vec<Row> needs { std.sys.Fs } fails { bsqlite.Error } {
+priv const ALL: u64 = 1_000_000_000
+
+/// The first `limit` symbols with each of `names` in turn, the most depended-upon of each first.
+priv fn rows_named(mut db: bsqlite.Database, names: [str], limit: u64) -> Vec<Row> needs { std.sys.Fs } fails { bsqlite.Error } {
     let out: Vec<Row> = []
-    let st = db.prepare("SELECT $COLUMNS FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.name = ?1 ORDER BY s.rank_score DESC")?
-    let r = try step_names(mut st, mut db, names, mut out)
-    finish_statement(move st, mut db)
-    if r is .Err(e) { fail e }
+    // Sorting the ids alone first: a large repository has thousands of methods called `__init__`.
+    let ids = db.prepare("SELECT id FROM symbols WHERE name = ?1 ORDER BY rank_score DESC, id")?
+    let rows = try db.prepare("SELECT $COLUMNS FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?1")
+    match rows {
+        .Ok(st) => {
+            let r = try step_names(mut ids, mut st, mut db, names, limit, mut out)
+            finish_statement(move st, mut db)
+            finish_statement(move ids, mut db)
+            if r is .Err(e) { fail e }
+        }
+        .Err(e) => { finish_statement(move ids, mut db); fail e }
+    }
     out
 }
 
-priv fn step_names(mut st: bsqlite.Statement, mut db: bsqlite.Database, names: [str], mut out: Vec<Row>) needs { std.sys.Fs } fails { bsqlite.Error } {
+priv fn step_names(mut ids: bsqlite.Statement, mut st: bsqlite.Statement, mut db: bsqlite.Database, names: [str], limit: u64, mut out: Vec<Row>) needs { std.sys.Fs } fails { bsqlite.Error } {
     for i in 0..names.len() {
-        st.bind(1, bsqlite.OwnedVal.text(names[i]))?
-        while st.step(mut db)? is .Row {
-            out.push(Row {
-                path: value_text(st.column(0)?), file_id: st.column(1)?.as_i64() ?? 0, name: value_text(st.column(2)?), kind: value_text(st.column(3)?),
-                sig: value_text(st.column(4)?), start: st.column(5)?.as_i64() ?? 0, end: st.column(6)?.as_i64() ?? 0,
-            })
+        ids.bind(1, bsqlite.OwnedVal.text(names[i]))?
+        while out.len() < limit && ids.step(mut db)? is .Row {
+            st.bind(1, .Int(ids.column(0)?.as_i64() ?? 0))?
+            if st.step(mut db)? is .Row {
+                out.push(Row {
+                    path: value_text(st.column(0)?), file_id: st.column(1)?.as_i64() ?? 0, name: value_text(st.column(2)?), kind: value_text(st.column(3)?),
+                    sig: value_text(st.column(4)?), start: st.column(5)?.as_i64() ?? 0, end: st.column(6)?.as_i64() ?? 0,
+                })
+            }
+            st.reset(mut db)?
         }
-        st.reset(mut db)?
+        ids.reset(mut db)?
+        if out.len() == limit { return }
     }
 }
 
@@ -420,8 +436,40 @@ priv fn uses_of(mut db: bsqlite.Database, name: str) -> Vec<Use> needs { std.sys
     let r = db.query_params("SELECT f.path, e.line, e.edge_kind, e.src_sym FROM edges e JOIN files f ON f.id = e.src_file_id WHERE e.dst_name = ?1", [bsqlite.OwnedVal.text(name)])?
     let out: Vec<Use> = Vec.with_capacity(r.len())
     for i in 0..r.len() { out.push(Use { path: text_at(r, i, 0), line: int_at(r, i, 1), kind: text_at(r, i, 2), src: text_at(r, i, 3) }) }
-    out.sort_by({ (a: Use, b: Use) -> Ordering => let c = std.bytes.cmp(a.path, b.path); if c != .Equal { c } else { a.line.cmp(b.line) } })
+    sort_uses(mut out)
     out
+}
+
+priv fn sort_uses(mut v: Vec<Use>) {
+    v.sort_by({ (a: Use, b: Use) -> Ordering => let c = std.bytes.cmp(a.path, b.path); if c != .Equal { c } else { a.line.cmp(b.line) } })
+}
+
+/// The first `limit` uses of `name`, and how many there are. Edges are stored in path order, so this
+/// reads only what it returns; files indexed again since the last full build come after the others.
+priv fn first_uses(mut db: bsqlite.Database, name: str, limit: u64) -> (Vec<Use>, u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT src_file_id, line, edge_kind, src_sym FROM edges WHERE dst_name = ?1 LIMIT $limit", [bsqlite.OwnedVal.text(name)])?
+    let out: Vec<Use> = Vec.with_capacity(r.len())
+    let st = db.prepare("SELECT path FROM files WHERE id = ?1")?
+    let done = try step_uses(mut st, mut db, r, mut out)
+    finish_statement(move st, mut db)
+    if done is .Err(e) { fail e }
+    sort_uses(mut out)
+    let all = if r.len() < limit { r.len() } else { (first_int(db.query_params("SELECT count(*) FROM edges WHERE dst_name = ?1", [bsqlite.OwnedVal.text(name)])?) ?? 0).to_u64() }
+    (out, all)
+}
+
+priv fn step_uses(mut st: bsqlite.Statement, mut db: bsqlite.Database, r: bsqlite.RowSet, mut out: Vec<Use>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let (at, path): (i64, str) = (-1, "")
+    for i in 0..r.len() {
+        let id = int_at(r, i, 0)
+        if id != at {
+            at = id
+            st.bind(1, .Int(id))?
+            path = if st.step(mut db)? is .Row { value_text(st.column(0)?) } else { "" }
+            st.reset(mut db)?
+        }
+        out.push(Use { path: path.clone(), line: int_at(r, i, 1), kind: text_at(r, i, 2), src: text_at(r, i, 3) })
+    }
 }
 
 /// Every line that imports, calls or mentions `query`.
@@ -431,7 +479,9 @@ pub fn cmd_refs(mut ix: Index, query: str, opt: Options, mut o: Out) -> bool nee
     let (open, src): (str, std.bytes.Bytes) = ("", std.bytes.Bytes.new())
     let lines: Vec<u64> = []
     let (shown, more): (u64, u64) = (0, 0)
-    for u in uses_of(mut ix.db, name)? {
+    let (uses, all) = if opt.limit > 0 && opt.pkg == "" { first_uses(mut ix.db, name, opt.limit)? } else { (uses_of(mut ix.db, name)?, 0u64) }
+    if all > uses.len() { more = all - uses.len() }
+    for u in uses {
         if !in_pkg(u.path, opt.pkg) { continue }
         if opt.limit > 0 && shown == opt.limit { more += 1; continue }
         if u.path != open {
@@ -450,6 +500,8 @@ pub fn cmd_refs(mut ix: Index, query: str, opt: Options, mut o: Out) -> bool nee
         } else { o.b.push_str("${u.path}:${u.line} | $text\n") }
     }
     if o.json { o.b.push_str("]\n") } else if more > 0 { o.b.push_str("... $more more\n") }
+    // A program reading the JSON should hear about it too, but not in the JSON.
+    if o.json && more > 0 { std.os.write_stderr("bloodmap: $more more; --limit 0 lists them all\n") }
     shown > 0
 }
 

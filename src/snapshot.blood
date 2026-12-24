@@ -6,7 +6,7 @@ namespace bloodmap
 
 priv const MAGIC: u32 = 0x504D_4C42
 priv const WATCH_SIZE: u64 = 16
-priv const FILE_SIZE: u64 = 28
+priv const FILE_SIZE: u64 = 36
 /// Set in a file record when the file is in the same directory as the one before it. The low byte
 /// beside it is the language, the high half the length of the directory's path.
 priv const SAME_DIR: u32 = 0x100
@@ -18,7 +18,7 @@ priv const STAT_HEAD: u64 = 24
 
 /// `churn` counts the files updated in place since the last full build.
 pub fn save_snapshot(dir: str, t: Tree, churn: u32) needs { std.os.Libc } fails { std.os.Errno } {
-    let b = std.bytes.Bytes.with_capacity(STAT_HEAD + t.watch.len() * 16 + t.files.len() * 28 + t.paths.len())
+    let b = std.bytes.Bytes.with_capacity(STAT_HEAD + t.watch.len() * 16 + t.files.len() * FILE_SIZE + t.paths.len())
     for v in [MAGIC, FORMAT, churn, t.watch.len().to_u32(), t.files.len().to_u32(), t.paths.len().to_u32()] { b.push_u32_le(v) }
     for i in 0..t.watch.len() {
         let w = t.watch[i]
@@ -39,9 +39,22 @@ pub fn save_snapshot(dir: str, t: Tree, churn: u32) needs { std.os.Libc } fails 
         let same = dir.len() == last.len() && std.bytes.eq(dir, last.view_of())
         if !same { last.clear(); last.push_bytes(dir) }
         b.push_u32_le(f.lang.id() | (if same { SAME_DIR } else { 0 }) | (dir.len().to_u32() << 16))
+        b.push_u64_le(f.hash)
     }
     b.push_bytes(t.paths.view_of())
     replace_file("$dir/stat.bin", b.view_of())?
+}
+
+/// Records new times for files whose contents are still the same. Needs the exclusive lock.
+pub fn patch_times(dir: str, s: Snapshot, touched: Vec<Dirty>) needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = std.os.open("$dir/stat.bin", std.os.O_RDWR, 0)?
+    defer std.os.close_quiet(move fd)
+    let b = std.bytes.Bytes.new()
+    for t in touched {
+        b.clear()
+        b.push_u64_le(if t.mtime < 0 { std.u64.MAX } else { t.mtime.to_u64() })
+        let _ = fd.pwrite(b.view_of(), STAT_HEAD + s.watches * WATCH_SIZE + t.file.to_u64() * FILE_SIZE + 8)?
+    }
 }
 
 pub fn replace_file(path: str, d: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
@@ -79,7 +92,7 @@ priv fn Snapshot.watch(s: Snapshot, i: u64) -> WatchRec {
 priv fn Snapshot.file(s: Snapshot, i: u64) -> FileRec {
     let (d, at) = (s.b.view_of(), STAT_HEAD + s.watches * WATCH_SIZE + i * FILE_SIZE)
     FileRec {
-        off: std.bytes.load_u32_le(d, at), len: std.bytes.load_u32_le(d, at + 4), mtime: load_i64(d, at + 8), size: load_u64(d, at + 16),
+        off: std.bytes.load_u32_le(d, at), len: std.bytes.load_u32_le(d, at + 4), mtime: load_i64(d, at + 8), size: load_u64(d, at + 16), hash: load_u64(d, at + 28),
         lang: lang_from_id(std.bytes.load_u32_le(d, at + 24) & 0xFF),
     }
 }
