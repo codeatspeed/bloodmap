@@ -1,4 +1,7 @@
-# bloodmap
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+  <img src="assets/logo.svg" alt="bloodmap" width="420">
+</picture>
 
 *⚠️ Built in pre-alpha Blood. Fast, experimental, and actively evolving.*
 
@@ -9,7 +12,7 @@ One native binary. No daemon, no server, no embeddings, no API keys. Every comma
 index with what changed on disk, then answers.
 
 ```console
-$ npx bloodmap sym htpexc --limit 2
+$ bloodmap sym htpexc --limit 2
 src/http-exception.ts:46-78 | class | class HTTPException extends Error
 src/http-exception.ts:14-18 | type | type HTTPExceptionOptions = { res?: Response message?: string cause?: unknown }
 
@@ -20,6 +23,19 @@ src/router/linear-router/router.test.ts:1 | import { UnsupportedPathError } from
 ... 47 more
 ```
 
+**[See it at work](https://codeatspeed.github.io/bloodmap/)**
+
+## Install
+
+It is not on npm yet. Build it with [Blood](https://github.com/anomalyco/blood) 0.0.20 and clang:
+
+```sh
+git clone https://github.com/codeatspeed/bloodmap && cd bloodmap
+blood build --release -o bloodmap
+```
+
+Then run `bloodmap init --agent` in your project to teach your agents the commands.
+
 ## Commands
 
 | | |
@@ -27,7 +43,7 @@ src/router/linear-router/router.test.ts:1 | import { UnsupportedPathError } from
 | `bloodmap map [--budget 4000] [--pkg <dir>]` | The most depended-upon exported signatures, grouped by file, cut to a token budget (4 bytes a token) |
 | `bloodmap sym <query> [--pkg <dir>] [--limit 20]` | Fuzzy symbol search: `path:start-end \| kind \| signature`. `Class.method` works too |
 | `bloodmap read <file:symbol>` or `<symbol>` | One symbol's source and its file's imports. If the name is ambiguous, lists the candidates |
-| `bloodmap refs <symbol> [--pkg <dir>] [--limit N]` | Every line that imports, calls or mentions the name |
+| `bloodmap refs <symbol> [--pkg <dir>] [--limit 100]` | The lines that import, call or mention the name, and how many more there are. `--limit 0` lists them all |
 | `bloodmap diff-ctx [--staged]` | Symbols touched since `HEAD` (or staged), and who uses them |
 | `bloodmap init --agent` | Adds ten lines to `AGENTS.md` (or an existing `CLAUDE.md`) teaching agents these commands |
 | `bloodmap index [--force]` | Only sync, and say what was done |
@@ -42,16 +58,24 @@ methods with exact line ranges, plus import, call and reference edges. C, C++, C
 simpler version of the same. Markdown headings and SQL definitions are indexed as symbols, and every
 other text file by path, line count and size.
 
-Against the TypeScript compiler on hono, and Python's own parser on its standard library, bloodmap
-finds every definition and at least 99.9% of calls. Go, Rust and Blood have tests but have not been
-measured against a reference parser. See [BENCHMARKS.md](BENCHMARKS.md).
+Checked against the TypeScript compiler on hono, and Python's own parser on its standard library and
+Django, bloodmap finds every definition and nearly every call. Go, Rust and Blood have tests but have not
+been measured against a reference parser. The counts are in [bench/README.md](bench/README.md).
 
 ## Speed
 
-On a shared 6-core VPS, a generated 10,000-file monorepo takes about 0.4 s to index and 35 MB of
-memory. After that a command takes about 25 ms in all: 15 ms to check every file for changes, a few
-to answer, and the rest to start and stop. Smaller repositories are faster. The original goal of a
-10 ms sync at 10,000 files is **not met**; [BENCHMARKS.md](BENCHMARKS.md) says why.
+*⚠️ Built in pre-alpha Blood. Fast, experimental, and actively evolving.*
+
+| Repository | Files | Lines | First index | After editing 3 files | A whole `refs` command | Of that, the answer | Peak memory |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| vitejs/vite | 2,971 | 178,372 | 160 ms | 90 ms | 41 ms | 3.2 ms | 17 MB |
+| django/django | 6,983 | 1,102,535 | 970 ms | 120 ms | 47 ms | 4.9 ms | 34 MB |
+| home-assistant/core | 31,887 | 7,537,645 | 3.87 s | 115 ms | 99 ms | 22 ms | 165 MB |
+| torvalds/linux | 97,978 | 45,172,379 | 24.93 s | 191 ms | 144 ms | 12 ms | 946 MB |
+
+Measured on a shared 6-CPU VPS. Every command first checks each file for changes, which is most of its
+time in a large repository. The goal of re-indexing home-assistant within 15 ms is **not met**.
+[BENCHMARKS.md](BENCHMARKS.md) has all ten repositories, the method and the misses.
 
 ## What to know before relying on it
 
@@ -80,7 +104,8 @@ The index lives in `.bloodmap/`, which ignores itself in git. `index.db` is an o
 SQLite database with `files`, `symbols` and `edges` tables, so you can query it with any SQLite
 tool. Deleting the directory is always safe.
 
-A sync compares every file's time and size with `stat.bin`, and opens only files that differ. Small
+A sync compares every file's time and size with `stat.bin`, and opens only files that differ. One whose
+contents turn out to be the same is not parsed again. Small
 changes are one SQL transaction. A first index, or a change to more than a few percent of the files,
 writes the database file directly instead, which is many times faster than inserting rows.
 
@@ -100,7 +125,7 @@ Needs [Blood](https://github.com/anomalyco/blood) 0.0.20 and clang on `PATH`.
 ```sh
 blood check && blood test
 blood build --release -o bloodmap
-python3 bench/run.py ./bloodmap                       # speed, memory, size
+bench/run.sh ./bloodmap                               # speed and memory on six real repositories
 python3 bench/consistency.py ./bloodmap <generated>   # updates give the same index as a rebuild
 python3 bench/determinism.py <repo> ./bloodmap        # every rebuild gives the same answers
 scripts/build-release.sh                              # npm binaries for all four platforms
