@@ -38,7 +38,7 @@ export function openStore(path: string): UserStore {
     root
 }
 
-priv const PLAIN: Options = Options { json: false, pkg: "", limit: 20, budget: 4000, staged: false }
+priv const PLAIN: Options = Options { json: false, pkg: "", limit: 20, budget: 4000, staged: false, full: false }
 
 priv fn text(o: Out) -> str { std.text.from_utf8_lossy(o.b.view_of()) }
 
@@ -53,7 +53,9 @@ priv fn ask(root: str, command: str, operand: str, opt: Options) -> str
             let r = try { match command {
                 "sym" => cmd_sym(mut ix, operand, opt, mut o)?
                 "map" => cmd_map(mut ix, opt, mut o)?
-                "read" => cmd_read(mut ix, operand, mut o)?
+                "read" => cmd_read(mut ix, operand.split(" "), false, mut o)?
+                "trace" => cmd_trace(mut ix, operand.split(" "), opt, mut o)?
+                "find" => cmd_find(mut ix, operand, opt, mut o)?
                 _ => cmd_refs(mut ix, operand, opt, mut o)?
             } }
             ix.close()
@@ -78,20 +80,25 @@ test "commands answer from a synced index" {
         assert ask(root, "sym", "hiddenByGit", PLAIN) == ""
         assert ask(root, "sym", "vendored", PLAIN) == ""
 
-        assert ask(root, "refs", "openStore", PLAIN) == "packages/app/main.py:1 | from core import openStore\npackages/app/main.py:6 | store = openStore('x')\n"
-        assert ask(root, "refs", "openStore", Options { limit: 1, ..PLAIN }) == "packages/app/main.py:1 | from core import openStore\n... 1 more\n"
+        let defined = "defined packages/core/src/store.ts:15-17 function openStore(path: string): UserStore\npackages/app/main.py\n"
+        assert ask(root, "refs", "openStore", PLAIN) == "$defined  1 import | from core import openStore\n  6 in handler | store = openStore('x')\n"
+        assert ask(root, "refs", "openStore", Options { limit: 1, ..PLAIN }) == "$defined  1 import | from core import openStore\n... 1 more\n"
         // A limit keeps the first lines of a file, though its imports, calls and mentions are stored apart.
         put(root, "packages/app/order.ts", "let a = onTick\nonTick()\nlet b = onTick\nonTick()\n")?
         put(root, "packages/app/later.ts", "export function onTick() {}\nonTick()\n")?
         assert ask(root, "refs", "onTick", Options { limit: 4, ..PLAIN })
-            == "packages/app/later.ts:2 | onTick()\npackages/app/order.ts:1 | let a = onTick\npackages/app/order.ts:2 | onTick()\npackages/app/order.ts:3 | let b = onTick\n... 1 more\n"
+            == "defined packages/app/later.ts:1-1 function onTick()\npackages/app/later.ts\n  2 call | onTick()\npackages/app/order.ts\n  1 in a | let a = onTick\n  2 call | onTick()\n  3 in b | let b = onTick\n... 1 more\n"
         std.os.unlink("$root/packages/app/order.ts")?
         std.os.unlink("$root/packages/app/later.ts")?
 
-        let read = ask(root, "read", "store.ts:UserStore.save", PLAIN)
-        assert read == "import { log } from './log'\nimport {\n  Clock,\n} from './clock'\n--- packages/core/src/store.ts:9-12\n  save(name: string): boolean {\n    log(name)\n    return true\n  }\n"
+        let save = "--- packages/core/src/store.ts\n9\t  save(name: string): boolean {\n10\t    log(name)\n11\t    return true\n12\t  }\n"
+        assert ask(root, "read", "store.ts:UserStore.save", PLAIN) == save
+        // Several at once, by name or by line, and a file alone as its outline.
+        assert ask(root, "read", "UserStore.save store.ts:15-16", PLAIN) == "$save--- packages/core/src/store.ts:15-16\n15\texport function openStore(path: string): UserStore {\n16\t  return new UserStore(new Clock())\n"
+        assert ask(root, "read", "packages/core/src/store.ts", PLAIN)
+            == "--- packages/core/src/store.ts, 17 lines\n  7-13 class UserStore\n    8-8 constructor(private clock: Clock)\n    9-12 save(name: string): boolean\n  15-17 function openStore(path: string): UserStore\n"
         // A decorator is part of what it decorates.
-        assert ask(root, "read", "handler", PLAIN) == "from core import openStore\n--- packages/app/main.py:4-7\n@route('/')\ndef handler(request):\n    store = openStore('x')\n    return store.save(request)\n"
+        assert ask(root, "read", "handler", PLAIN) == "--- packages/app/main.py\n4\t@route('/')\n5\tdef handler(request):\n6\t    store = openStore('x')\n7\t    return store.save(request)\n"
 
         let map = ask(root, "map", "", PLAIN)
         assert map.contains("packages/core/src/store.ts\n class UserStore\n") && map.contains(" def handler(request)\n")
@@ -115,7 +122,7 @@ test "a sync picks up edits, new files, deletions and new ignore rules" {
         put(root, "packages/app/main.py", "\n\ndef handler(request):\n    return 1\n\ndef added(): pass\n")?
         assert ask(root, "sym", "handler", PLAIN).starts_with("packages/app/main.py:3-4")
         assert ask(root, "sym", "added", PLAIN).starts_with("packages/app/main.py:6-6")
-        assert ask(root, "refs", "openStore", PLAIN) == ""
+        assert ask(root, "refs", "openStore", PLAIN) == "defined packages/core/src/store.ts:15-17 function openStore(path: string): UserStore\n"
 
         put(root, "packages/app/other.go", "package app\n\nfunc Brand() {}\n")?
         assert ask(root, "sym", "Brand", PLAIN) == "packages/app/other.go:3-3 | function | func Brand()\n"
@@ -138,15 +145,93 @@ test "a sync picks up edits, new files, deletions and new ignore rules" {
     }
 }
 
-test "read lists the candidates when a name is ambiguous" {
+test "read says where else a name is defined" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, MacPaths } {
         let root = sample("ambiguous")?
         defer { let _ = try std.sys.Fs.remove_tree(root) }
         put(root, "tools/log.py", "def log(x):\n    return x\n")?
-        let said = ask(root, "read", "log", PLAIN)
-        assert said.contains("defined in several places") && said.contains("\ntools/log.py:log | function | def log(x)")
-        assert ask(root, "read", "tools/log.py:log", PLAIN) == "--- tools/log.py:1-2\ndef log(x):\n    return x\n"
+        assert ask(root, "read", "log", PLAIN) == "--- packages/core/src/log.ts\n1\texport function log(message: string): void {\n2\t  console.info(message)\n3\t}\nalso defined: tools/log.py:1-2\n"
+        assert ask(root, "read", "tools/log.py:log", PLAIN) == "--- tools/log.py\n1\tdef log(x):\n2\t    return x\n"
     }
+}
+
+/// A runner that is given what it calls: `send` by its caller, `store` by its type.
+priv fn wire(root: str) needs { std.os.Libc } fails { std.os.Errno } {
+    put(root, "tools/log.py", "def log(x):\n    return x\n")?
+    put(root, "packages/core/src/run.ts", r#"import { UserStore } from './store'
+export interface Deps {
+  send: (name: string) => void
+}
+export function createRunner(deps: Deps, store: UserStore) {
+  async function step(name: string) {
+    store.save(name)
+    deps.send(name)
+  }
+  return { step }
+}
+"#)?
+    put(root, "packages/core/src/main.ts", r#"import { createRunner } from './run'
+import { openStore } from './store'
+function deliver(name: string) {
+  console.info(name)
+}
+// The café runner.
+const runner = createRunner({ send: deliver }, openStore('x'))
+"#)?
+}
+
+/// The call tree of a trace, without the source under it.
+priv fn tree(said: str) -> str { match find_text(said, "\n---") { .Some(i) => said[0..i].clone(), .None => said.clone() } }
+
+test "trace follows calls through types and handed-in functions" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, MacPaths } {
+        let root = sample("trace")?
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        wire(root)?
+        let said = ask(root, "trace", "step", PLAIN)
+        // `log` is the one of the same language, not the one in tools/log.py.
+        assert tree(said) == "step packages/core/src/run.ts:6-9\n  save packages/core/src/store.ts:9-12\n    log packages/core/src/log.ts:1-3\n  deliver packages/core/src/main.ts:3-5"
+        assert said.contains("--- packages/core/src/run.ts\n6\t  async function step(name: string) {\n7\t    store.save(name)\n")
+        // Printed as part of its class, a method is not printed again.
+        let whole = ask(root, "trace", "handler", PLAIN)
+        assert whole.contains("\n9\t  save(name: string): boolean {\n") && whole.split("9\t  save(").len() == 2
+        // A question in words starts at the function that fits it best.
+        assert ask(root, "trace", "who opens the users store", PLAIN).starts_with("openStore packages/core/src/store.ts:15-17\n")
+        assert ask(root, "trace", "zebra", PLAIN) == ""
+        // With no room, the tree still names what is called.
+        let small = ask(root, "trace", "step", Options { budget: 30, ..PLAIN })
+        assert tree(small).contains("  deliver packages/core/src/main.ts:3-5") && small.contains("in the tree only") && !small.contains("console.info")
+    }
+}
+
+test "find names the files and symbols a question is about" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, MacPaths } {
+        let root = sample("find")?
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        assert ask(root, "find", "keeping users", PLAIN).starts_with("packages/core/src/store.ts\n  7-13 class UserStore\n")
+        assert ask(root, "find", "zebra", PLAIN) == ""
+        assert stem("migrations") == stem("migrate") && stem("caching") == stem("cached")
+        assert is_side_path("tests/a.py") && is_side_path("src/a.test.ts") && !is_side_path("src/latest/a.ts")
+    }
+}
+
+test "refs lists text that only mentions a name" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, MacPaths } {
+        let root = sample("mentions")?
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        put(root, "NOTES.txt", "call\nopenStore once, not reopenStore\n")?
+        assert ask(root, "refs", "openStore", PLAIN).ends_with("text only (comments, strings, docs):\n  NOTES.txt 2\n")
+    }
+}
+
+test "what a receiver is" {
+    assert receiver_of("  await this.store?.save(name)", "save") == "store" && receiver_of("Pool::open(x)", "open") == "Pool" && receiver_of("save(name)", "save") == ""
+    assert types_of("constructor(private store: UserStore) {}", "store") == ["UserStore"]
+    assert types_of("self.store = db.Store(path)", "store") == ["Store"]
+    assert types_of("func run(s *db.Store) {", "s") == ["Store"]
+    assert values_of("make({ send: deliver, other: 1 })", "send") == ["deliver"]
+    assert values_of("{ ...rest, run: deps.run }", "run") == [".run"]
+    assert !has_word("caf\u{e9} openStores", "openStore") && has_word("caf\u{e9} openStore\u{2026} x openStore", "openStore")
 }
 
 test "init adds the agent block once" {
@@ -159,7 +244,7 @@ test "init adds the agent block once" {
         let b = std.bytes.Bytes.new()
         std.os.read_file("$root/CLAUDE.md", mut b)?
         assert std.text.from_utf8_lossy(b.view_of()) == "# Rules\n\n$AGENT_BLOCK"
-        assert line_count(AGENT_BLOCK) == 10
+        assert line_count(AGENT_BLOCK) == 8
     }
 }
 

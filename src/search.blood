@@ -18,7 +18,7 @@ priv fn Lists.name(l: Lists, h: Hit) -> [u8] {
     if h.late { l.late[h.at..h.at + h.len] } else { l.main[h.at..h.at + h.len] }
 }
 
-priv fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+pub fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
 
 /// Where lowercase `needle` first occurs in `hay`, ignoring ASCII case.
 priv fn find_folded(hay: [u8], needle: [u8]) -> Option<u64> {

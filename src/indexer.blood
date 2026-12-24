@@ -29,7 +29,7 @@ priv fn parse_worker(root: std.os.DirFd, t: Tree, which: Vec<u32>, next: std.syn
             let ok = try { read_into(root, t, rec, mut buf)?; true } catch { std.os.Errno { .. } => false }
             let head = buf.view_range(0, std.num.min(buf.len(), 8000))
             let binary = !ok || std.bytes.count_byte(head, 0) > 0
-            let lines: u32 = if binary { 0 } else if buf.len() > MAX_SCAN_BYTES { line_count(buf.view_of()) } else { p.parse(buf.view_of(), rec.lang, f) }
+            let lines: u32 = if binary { 0 } else if buf.len() > MAX_SCAN_BYTES || is_bundled(buf.view_of(), rec.lang) { line_count(buf.view_of()) } else { p.parse(buf.view_of(), rec.lang, f) }
             stats.push(Stat { file: f, lines, binary, hash: if ok && buf.len() == rec.size { content_hash(buf.view_of()) } else { 0 } })
         }
     }
@@ -37,10 +37,15 @@ priv fn parse_worker(root: std.os.DirFd, t: Tree, which: Vec<u32>, next: std.syn
     Parsed { unit, stats }
 }
 
+/// Whether a source file is a bundler's output: big, with lines nobody would write.
+pub fn is_bundled(d: [u8], lang: Lang) -> bool {
+    d.len() > 20_000 && lang.mask() != 0 && d.len() / 200 > std.bytes.count_byte(d, 10)
+}
+
 /// Largest file whose lines are counted.
 priv const MAX_READ: u64 = 67_108_864
 
-priv fn read_into(root: std.os.DirFd, t: Tree, f: FileRec, mut buf: std.bytes.Bytes) needs { std.os.Libc } fails { std.os.Errno } {
+pub fn read_into(root: std.os.DirFd, t: Tree, f: FileRec, mut buf: std.bytes.Bytes) needs { std.os.Libc } fails { std.os.Errno } {
     if f.size == 0 || f.size > MAX_READ { return }
     let fd = root.open_file_at_in(t.paths, f.off.to_u64(), f.len.to_u64())?
     defer std.os.close_quiet(move fd)

@@ -305,3 +305,26 @@ test "calls inside python f-strings" {
     assert same(links(src, .Py), "2 call f>print\n2 call f>one\n2 call f>three\n2 call f>width\n4 call f>four")
     assert same(outline(src, .Py), "1-6 function* f | def f(a)\n8-8 function* g | def g()")
 }
+
+test "typescript functions inside functions" {
+    let src = r#"export function make(run: () => void) {
+  const inner = async () => {
+    run()
+    return 1
+  }
+  return {
+    go(x: number) {
+      inner()
+      return x
+    },
+    stop: () => {
+      run()
+      return 0
+    },
+  }
+}
+"#
+    assert same(outline(src, .Ts), "1-16 function* make | function make(run: () => void)\n2-5 function inner | const inner = async ()\n7-10 method go | go(x: number)\n11-14 method stop | stop: ()")
+    // A function type among parameters is not a function.
+    assert same(outline("function f(\n  run: () => Promise<\n    void\n  >,\n): void {\n  run()\n}\n", .Ts), "1-7 function f | function f( run: () => Promise< void >, ): void")
+}

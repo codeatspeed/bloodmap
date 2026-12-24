@@ -1,0 +1,407 @@
+/// Finds the code that a question is about: words in, the files and symbols that hold them out.
+///
+/// Nothing here is stored. Every source file is read for the words of the query, the best files are
+/// kept, and the lines that matched in those are credited to the symbols around them.
+namespace bloodmap
+
+/// Words that say nothing about code. Those that only frame a question are here too.
+priv const STOP: [str; 102] = [
+    "how", "does", "do", "did", "is", "are", "was", "be", "been", "the", "an", "of", "to", "in", "on", "and", "or", "for", "from", "by", "with", "into",
+    "what", "which", "when", "where", "who", "why", "it", "its", "this", "that", "these", "those", "has", "have", "had", "can", "could", "should", "would",
+    "will", "if", "then", "than", "they", "them", "there", "here", "as", "at", "not", "no", "name", "names", "function", "functions", "involved", "order",
+    "run", "runs", "each", "work", "works", "working", "code", "happen", "happens", "decide", "decides", "whether", "pick", "picks", "someone", "use",
+    "used", "uses", "using", "between", "go", "goes", "get", "gets", "make", "makes", "reach", "reaches", "find", "all", "any", "way",
+    "through", "implement", "implemented", "implementation", "logic", "handled", "around", "during", "after", "before", "up",
+]
+
+/// Endings taken off a word, so that `migrations`, `migrate` and `migrating` all look for `migr`.
+priv const ENDINGS: [str; 24] = [
+    "ations", "ation", "ness", "ings", "ing", "ions", "ion", "ated", "ates", "ate", "ators", "ator", "ers", "er", "ors", "or", "ies", "ed", "es", "al", "s", "e", "y", "t",
+]
+
+pub fn stem(word: str) -> str {
+    let end = word.len()
+    for _ in 0u64..3 {
+        let cut: u64 = 0
+        for i in 0..ENDINGS.len() {
+            let e = ENDINGS[i]
+            if e == "t" || end < e.len() + (if e.len() < 3 { 3u64 } else { 4 }) || !word[0..end].ends_with(e) { continue }
+            if e == "s" && word.byte(end - 2) == 's' { continue }
+            cut = e.len()
+            break
+        }
+        if cut == 0 { break }
+        end -= cut
+    }
+    if end > 3 && word.byte(end - 1) == word.byte(end - 2) { end -= 1 }
+    word[0..end].clone()
+}
+
+/// The stems a query looks for. `starts` has a bit per term for each first letter.
+pub struct Terms { stems: Vec<str>, starts: Vec<u32> }
+
+priv const MAX_TERMS: u64 = 16
+
+/// Splits a query into stems: `getUserName` and `get_user_name` are the words in them.
+pub fn Terms.of(query: str) -> Terms {
+    let t = terms_in(query, true)
+    if t.stems.len() > 0 { t } else { terms_in(query, false) }
+}
+
+priv fn terms_in(d: [u8], strict: bool) -> Terms {
+    let t = Terms { stems: [], starts: Vec.filled(256, 0u32) }
+    let i: u64 = 0
+    while i < d.len() {
+        if !is_alnum(d[i]) { i += 1; continue }
+        let end = word_end(d, i)
+        let word = std.bytes.Bytes.new()
+        for k in i..end { word.push_byte(lower(d[k])) }
+        i = end
+        let w = std.text.from_utf8_lossy(word.view_of())
+        if w.len() < 2 || t.stems.len() == MAX_TERMS || (w.byte(0) >= '0' && w.byte(0) <= '9') { continue }
+        let common = false
+        if strict { for k in 0..STOP.len() { if STOP[k] == w { common = true } } }
+        let s = stem(w)
+        if common || t.stems.contains(s) { continue }
+        t.starts[s.byte(0).to_u64()] = t.starts[s.byte(0).to_u64()] | (1u32 << t.stems.len().to_u32())
+        t.stems.push(move s)
+    }
+    t
+}
+
+@inline
+priv fn is_upper(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+@inline
+priv fn is_low(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') }
+@inline
+priv fn is_alnum(c: u8) -> bool { is_low(c) || is_upper(c) }
+
+/// The end of the word that starts at `i`: `HMRUpdate` is `HMR` and `Update`.
+priv fn word_end(d: [u8], i: u64) -> u64 {
+    let e = i + 1
+    if is_upper(d[i]) && e < d.len() && is_upper(d[e]) {
+        while e < d.len() && is_upper(d[e]) && !(e + 1 < d.len() && d[e + 1] >= 'a' && d[e + 1] <= 'z') { e += 1 }
+    } else { while e < d.len() && is_low(d[e]) { e += 1 } }
+    e
+}
+
+/// Whether the word at `i..end` is `stem`, perhaps with an ending.
+@inline
+priv fn is_form_of(d: [u8], i: u64, end: u64, stem: str) -> bool {
+    let n = stem.len()
+    if end - i < n || end - i - n > (if n < 4 { 2u64 } else { 6 }) { return false }
+    for k in 1..n { if lower(d[i + k]) != stem.byte(k) { return false } }
+    true
+}
+
+/// Adds to `tf` how often each term occurs in `d`.
+pub fn Terms.count(t: Terms, d: [u8], mut tf: Vec<u32>) {
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        if !is_alnum(c) { i += 1; continue }
+        let end = word_end(d, i)
+        let m = t.starts[lower(c).to_u64()]
+        while m != 0 {
+            let k = m.trailing_zeros().to_u64()
+            m = m & (m - 1)
+            if is_form_of(d, i, end, t.stems[k]) { tf[k] += 1 }
+        }
+        i = end
+    }
+}
+
+/// How much of `name` the query says, 0 to 1: all of `login`, a third of `log_all_users`.
+pub fn Terms.cover(t: Terms, name: str) -> f32 {
+    let (i, all, hit): (u64, u32, u32) = (0, 0, 0)
+    let d: [u8] = name
+    while i < d.len() {
+        if !is_alnum(d[i]) { i += 1; continue }
+        let end = word_end(d, i)
+        all += 1
+        for k in 0..t.stems.len() { if lower(d[i]) == t.stems[k].byte(0) && is_form_of(d, i, end, t.stems[k]) { hit += 1; break } }
+        i = end
+    }
+    if all == 0 { 0.0 } else { hit.to_f32() / all.to_f32() }
+}
+
+/// Directories of tests, examples and documentation: rarely what a question is about.
+priv const SIDE_DIRS: [str; 24] = [
+    "test", "tests", "testing", "__tests__", "spec", "specs", "testsuite", "testdata", "bench", "benches", "benchmark", "benchmarks", "example", "examples",
+    "playground", "fixture", "fixtures", "e2e", "docs", "doc", "vendor", "third_party", "mocks", "__mocks__",
+]
+
+pub fn is_side_path(path: str) -> bool {
+    let from: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) != '/' { continue }
+        let part: view str = path[from..i]
+        from = i + 1
+        if part.ends_with("-test-support") || part.ends_with("_test") || part.ends_with("-tests") { return true }
+        for k in 0..SIDE_DIRS.len() { if part == SIDE_DIRS[k] { return true } }
+    }
+    let name: view str = path[from..path.len()]
+    name.starts_with("test_") || name.starts_with("conftest") || name.contains("_test.") || name.contains("_tests.") || name.contains(".test.") || name.contains(".spec.") || name.contains(".stories.") || name.contains(".bench.")
+}
+
+/// Whether a file holds tests, rather than examples, documentation or code of others.
+pub fn is_test_path(path: str) -> bool { is_side_path(path) && find_text(path, "test") is .Some(_) || find_text(path, "spec.") is .Some(_) }
+
+/// The base-2 logarithm of `x`, near enough for a score.
+pub fn log2(x: f32) -> f32 {
+    let bits = x.to_bits()
+    let m = std.f32.from_bits((bits & 0x7F_FFFF) | 0x3F80_0000)
+    (bits >> 23).to_f32() - 127.0 + (m - 1.0) * (1.0 + 0.3466 * (2.0 - m))
+}
+
+/// How often a file holds each term, for the files that hold any.
+priv struct FileHits { file: u32, lines: u32, tf: Vec<u32> }
+
+priv fn scan_files(root: std.os.DirFd, t: Tree, which: Vec<u32>, terms: Terms, workers: u64) -> Vec<FileHits> needs { std.os.Libc, std.tasks.Tasks } {
+    let next = std.sync.Atomic.new<u64>(0)
+    let parts = std.tasks.run_workers<Vec<FileHits>>(std.num.min(workers, which.len() / 32 + 1), { (_w: u64) -> Vec<FileHits> => scan_worker(root, t, which, terms, next) })
+    let _ = std.sync.Atomic.into_inner<u64>(move next)
+    let out: Vec<FileHits> = []
+    for part in move parts { for h in move part { out.push(move h) } }
+    out
+}
+
+priv fn scan_worker(root: std.os.DirFd, t: Tree, which: Vec<u32>, terms: Terms, next: std.sync.Atomic<u64>) -> Vec<FileHits> needs { std.os.Libc } {
+    let out: Vec<FileHits> = []
+    let buf = std.bytes.Bytes.with_capacity(65536)
+    loop {
+        let from = next.fetch_add(16, .Relaxed)
+        if from >= which.len() { break }
+        for i in from..std.num.min(from + 16, which.len()) {
+            let f = which[i].to_u64()
+            buf.clear()
+            let ok = try { read_into(root, t, t.files[f], mut buf)?; true } catch { std.os.Errno { .. } => false }
+            if !ok { continue }
+            if is_bundled(buf.view_of(), t.files[f].lang) { continue }
+            let lines = line_count(buf.view_of())
+            let tf: Vec<u32> = Vec.filled(terms.stems.len(), 0u32)
+            terms.count(buf.view_of(), mut tf)
+            // A word in the path says what the whole file is about.
+            let named: Vec<u32> = Vec.filled(terms.stems.len(), 0u32)
+            terms.count(t.path(f), mut named)
+            let any = false
+            for k in 0..tf.len() { if named[k] > 0 { tf[k] += 6 }; if tf[k] > 0 { any = true } }
+            if any { out.push(FileHits { file: which[i], lines, tf: move tf }) }
+        }
+    }
+    out
+}
+
+/// A symbol and how well it fits the query; `file` is its file's place in the results.
+pub struct Found { row: Row, score: f32 }
+
+/// BM25's share for one term.
+priv fn gain(tf: f32, size: f32) -> f32 { tf * 2.2 / (tf + 1.2 * size) }
+
+priv const TOP_FILES: u64 = 60
+
+/// The symbols that best fit `query`, best first.
+pub fn find_code(mut ix: Index, query: str, pkg: str) -> Vec<Found> needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { bsqlite.Error } {
+    let terms = Terms.of(query)
+    if terms.stems.len() == 0 { return [] }
+    let tree = match load_snapshot("${ix.path}/$DIR") { .Some(s) => s.tree(), .None => return [] }
+    let which: Vec<u32> = []
+    for i in 0..tree.files.len() {
+        let f = tree.files[i]
+        if f.lang.mask() == 0 || f.size > MAX_SCAN_BYTES { continue }
+        if pkg.len() > 0 && !in_pkg(std.text.from_utf8_lossy(tree.path(i)), pkg) { continue }
+        which.push(i.to_u32())
+    }
+    let hits = scan_files(ix.root, tree, which, terms, sync_workers())
+    let n = terms.stems.len()
+
+    let (df, lines): (Vec<u64>, u64) = (Vec.filled(n, 0u64), 0)
+    for h in hits { lines += h.lines.to_u64(); for k in 0..n { if h.tf[k] > 0 { df[k] += 1 } } }
+    let mean = std.num.max(lines, 1).to_f32() / std.num.max(hits.len(), 1).to_f32()
+    let (idf, total): (Vec<f32>, f32) = ([], 0.0001)
+    for k in 0..n {
+        let w = log2(1.0 + ((which.len() - df[k]).to_f32() + 0.5) / (df[k].to_f32() + 0.5))
+        idf.push(w)
+        total += w
+    }
+
+    let files: Vec<(f32, u32)> = []
+    for h in hits {
+        let (sum, met): (f32, f32) = (0.0, 0.0)
+        for k in 0..n { if h.tf[k] > 0 { sum += idf[k] * gain(h.tf[k].to_f32(), 0.5 + 0.5 * h.lines.to_f32() / mean); met += idf[k] } }
+        let s = sum * met / total
+        files.push((if is_side_path(std.text.from_utf8_lossy(tree.path(h.file.to_u64()))) { s * 0.2 } else { s }, h.file))
+    }
+    files.sort_by({ (a: (f32, u32), b: (f32, u32)) -> Ordering => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { a.1.cmp(b.1) } })
+    if files.len() == 0 { return [] }
+
+    let out: Vec<Found> = []
+    let buf = std.bytes.Bytes.new()
+    for i in 0..std.num.min(files.len(), TOP_FILES) {
+        let f = files[i].1.to_u64()
+        buf.clear()
+        let ok = try { read_into(ix.root, tree, tree.files[f], mut buf)?; true } catch { std.os.Errno { .. } => false }
+        if !ok { continue }
+        let path = std.text.from_utf8_lossy(tree.path(f))
+        let rows = symbols_in(mut ix.db, path)?
+        score_symbols(rows, buf.view_of(), terms, idf, total, 1.0 + 1.6 * files[i].0 / files[0].0, mut out)
+    }
+    out.sort_by({ (a: Found, b: Found) -> Ordering => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { a.row.start.cmp(b.row.start) } })
+    out
+}
+
+/// Whether a line is a comment or decorator, which belongs to what follows it.
+priv fn is_lead(line: [u8]) -> bool {
+    let l = std.bytes.trim_ascii(line)
+    starts(l, "//") || starts(l, "*") || starts(l, "/*") || starts(l, "#") || starts(l, "@")
+}
+
+/// Credits each line of a file to the innermost symbol around it, and scores the symbols.
+priv fn score_symbols(rows: Vec<Row>, d: [u8], terms: Terms, idf: Vec<f32>, total: f32, lift: f32, mut out: Vec<Found>) {
+    let lines = line_starts(d)
+    let owner: Vec<u32> = Vec.filled(lines.len() + 1, NONE)
+    // Rows come in line order, so a symbol inside another writes over it.
+    for i in 0..rows.len() {
+        let r = rows[i]
+        if r.kind == "heading" || r.kind == "module" { continue }
+        let from = std.num.max(r.start, 1).to_u64()
+        while from > 1 && is_lead(line_at(d, lines, from - 1)) { from -= 1 }
+        for l in from..std.num.min(r.end.to_u64() + 1, lines.len()) { owner[l] = i.to_u32() }
+    }
+    let n = idf.len()
+    let body: Vec<u32> = Vec.filled(rows.len() * n, 0u32)
+    let size: Vec<u32> = Vec.filled(rows.len(), 0u32)
+    let tf: Vec<u32> = Vec.filled(n, 0u32)
+    for l in 1..lines.len() {
+        if owner[l] == NONE { continue }
+        let o = owner[l].to_u64()
+        size[o] += 1
+        for k in 0..n { tf[k] = 0 }
+        terms.count(line_at(d, lines, l), mut tf)
+        for k in 0..n { body[o * n + k] += tf[k] }
+    }
+    let side = rows.len() > 0 && is_side_path(rows[0].path)
+    for i in 0..rows.len() {
+        let r = rows[i]
+        if r.kind == "impl" || size[i] == 0 { continue }
+        for k in 0..n { tf[k] = 0 }
+        terms.count(r.name, mut tf)
+        let (sum, met): (f32, f32) = (0.0, 0.0)
+        let norm = 0.6 + 0.4 * std.num.max(size[i], 3).to_f32() / 14.0
+        for k in 0..n {
+            let count = body[i * n + k].to_f32() + (if tf[k] > 0 { 3.0f32 } else { 0.0 })
+            if count == 0.0 { continue }
+            sum += idf[k] * gain(count, norm)
+            met += idf[k]
+        }
+        if sum == 0.0 { continue }
+        let s = sum * met / total * lift
+        if side { s = s * 0.25 }
+        if r.kind == "const" { s = s * 0.6 }
+        out.push(Found { row: r.clone(), score: s })
+    }
+}
+
+// ---- find ----
+
+priv const FIND_FILES: u64 = 6
+priv const FIND_EACH: u64 = 7
+
+/// The files a question is about, and in each the symbols that fit it best.
+pub fn cmd_find(mut ix: Index, query: str, opt: Options, mut o: Out) -> bool needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { bsqlite.Error } {
+    let found = find_code(mut ix, query, opt.pkg)?
+    if found.len() == 0 { if o.json { o.b.push_str("[]\n") }; return false }
+    // A file is worth its best few symbols, each less than the one before.
+    let at: Map<str, u64> = Map.new()
+    let files: Vec<(f32, Vec<Row>)> = []
+    let floor = found[0].score * 0.08
+    for f in found {
+        if f.score < floor { break }
+        let i = at.lookup(f.row.path) ?? files.len()
+        if i == files.len() { at.insert(f.row.path.clone(), i); files.push((0.0f32, [])) }
+        let k = files[i].1.len()
+        if k < 3 { files[i].0 += f.score / (k + 1).to_f32() }
+        if k < FIND_EACH { files[i].1.push(f.row.clone()) }
+    }
+    files.sort_by({ (a: (f32, Vec<Row>), b: (f32, Vec<Row>)) -> Ordering => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } })
+    if o.json { o.b.push_byte('[') }
+    for i in 0..std.num.min(files.len(), FIND_FILES) {
+        files[i].1.sort_by({ (a: Row, b: Row) -> Ordering => a.start.cmp(b.start) })
+        if !o.json { o.b.push_str("${files[i].1[0].path}\n") }
+        for r in files[i].1 {
+            if o.json { o.symbol(r) } else { o.b.push_str("  ${r.start}-${r.end} ${short_sig(r.sig)}\n") }
+        }
+    }
+    if o.json { o.b.push_str("]\n") }
+    true
+}
+
+/// A signature cut to a length that still says what it is.
+pub fn short_sig(sig: str) -> str {
+    if sig.len() <= 110 { return sig.clone() }
+    "${sig[0..sig.floor_char_boundary(107)]}..."
+}
+
+// ---- text mentions ----
+
+/// Line `line` of file `file` holds the word that was looked for.
+@derive(Copy)
+priv struct Spot { file: u32, line: u32 }
+
+/// Above this many bytes of source, looking through all of it is not worth the wait.
+priv const MAX_TEXT: u64 = 400_000_000
+
+pub fn is_word_byte(c: u8) -> bool { is_alnum(c) || c == '_' || c == '$' || c >= 128 }
+
+/// Every line of every text file that has `word` in it, or nothing when there is too much to read.
+pub fn text_lines(ix: Index, word: str, pkg: str) -> Vec<(str, i64)> needs { std.os.Libc, std.tasks.Tasks } {
+    let tree = match load_snapshot("${ix.path}/$DIR") { .Some(s) => s.tree(), .None => return [] }
+    let (which, bytes): (Vec<u32>, u64) = ([], 0)
+    for i in 0..tree.files.len() {
+        let f = tree.files[i]
+        if f.lang == .Binary || f.size > MAX_SCAN_BYTES { continue }
+        if pkg.len() > 0 && !in_pkg(std.text.from_utf8_lossy(tree.path(i)), pkg) { continue }
+        which.push(i.to_u32())
+        bytes += f.size
+    }
+    if bytes > MAX_TEXT || word.len() < 3 { return [] }
+    let next = std.sync.Atomic.new<u64>(0)
+    let parts = std.tasks.run_workers<Vec<Spot>>(std.num.min(sync_workers(), which.len() / 32 + 1), { (_w: u64) -> Vec<Spot> => word_worker(ix.root, tree, which, word, next) })
+    let _ = std.sync.Atomic.into_inner<u64>(move next)
+    let all: Vec<Spot> = []
+    for part in parts { for s in part { all.push(s) } }
+    all.sort_by({ (a: Spot, b: Spot) -> Ordering => if a.file != b.file { a.file.cmp(b.file) } else { a.line.cmp(b.line) } })
+    let out: Vec<(str, i64)> = []
+    for s in all { out.push((std.text.from_utf8_lossy(tree.path(s.file.to_u64())), s.line.to_i64())) }
+    out
+}
+
+priv fn word_worker(root: std.os.DirFd, t: Tree, which: Vec<u32>, word: str, next: std.sync.Atomic<u64>) -> Vec<Spot> needs { std.os.Libc } {
+    let out: Vec<Spot> = []
+    let buf = std.bytes.Bytes.with_capacity(65536)
+    loop {
+        let from = next.fetch_add(16, .Relaxed)
+        if from >= which.len() { break }
+        for i in from..std.num.min(from + 16, which.len()) {
+            buf.clear()
+            let ok = try { read_into(root, t, t.files[which[i].to_u64()], mut buf)?; true } catch { std.os.Errno { .. } => false }
+            if ok { word_lines(buf.view_of(), word, which[i], mut out) }
+        }
+    }
+    out
+}
+
+priv fn word_lines(d: [u8], word: str, file: u32, mut out: Vec<Spot>) {
+    let (at, line, counted): (u64, u32, u64) = (0, 1, 0)
+    loop {
+        let k = std.bytes.find(d, at, d.len(), word)
+        if k >= d.len() { return }
+        let end = k + word.len()
+        at = end
+        if (k > 0 && is_word_byte(d[k - 1])) || (end < d.len() && is_word_byte(d[end])) { continue }
+        line += std.bytes.count_byte(d[counted..k], 10).to_u32()
+        counted = k
+        if out.len() > 0 && out[out.len() - 1].file == file && out[out.len() - 1].line == line { continue }
+        out.push(Spot { file, line })
+    }
+}

@@ -15,6 +15,17 @@ priv const COMMON: [str; 74] = [
     "clear", "insert", "remove", "contains", "default", "update", "start", "stop", "reset", "size", "count", "name", "type", "value",
 ]
 
+pub fn is_common_name(name: str) -> bool {
+    for i in 0..COMMON.len() { if COMMON[i] == name { return true } }
+    false
+}
+
+/// Methods of built-in types, which are never handed in: `run` and `call` often are.
+pub fn is_library_name(name: str) -> bool {
+    is_common_name(name) && name != "run" && name != "call" && name != "start" && name != "stop" && name != "open" && name != "close" && name != "update" && name != "delete"
+        && name != "insert" && name != "remove" && name != "read" && name != "write" && name != "init" && name != "main"
+}
+
 /// One use of a name by a file, however many times the file uses it.
 @derive(Copy)
 priv struct Link { file: u32, name: u32, weight: f32 }

@@ -1,0 +1,837 @@
+/// Follows the calls out of a symbol, and prints the ones that matter with their source.
+///
+/// A call is known only by the name it uses. A definition in the same file is taken first, then one
+/// in a file whose names the caller imports, then one in the same directory, then any other. A name
+/// that could still mean too many things is left out.
+namespace bloodmap
+
+/// A name used on a line of a file.
+priv struct NameUse { line: i64, name: str, call: bool }
+
+/// What is known of one file so far. `src` and `lines` stay empty until its text is needed.
+priv struct Source { id: i64, path: str, rows: Vec<Row>, uses: Vec<NameUse>, imports: Set<str>, names: Set<str>, src: std.bytes.Bytes, lines: Vec<u64> }
+
+priv struct Graph { files: Vec<Source>, at: Map<i64, u64>, defs: Map<str, Vec<Row>>, spread: Map<str, f32>, terms: Terms }
+
+priv fn is_type(kind: str) -> bool { kind == "struct" || kind == "class" || kind == "interface" || kind == "type" || kind == "enum" || kind == "trait" }
+pub fn is_container(kind: str) -> bool { is_type(kind) || kind == "impl" || kind == "module" }
+
+/// The index in `g.files` of the file with id `id`.
+priv fn Graph.file(mut g: Graph, mut db: bsqlite.Database, id: i64, path: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    if g.at.lookup(id) is .Some(i) { return i }
+    let rows = symbols_in(mut db, path)?
+    let r = db.query_params("SELECT line, dst_name, edge_kind FROM edges WHERE src_file_id = ?1", [.Int(id)])?
+    let (uses, imports, names): (Vec<NameUse>, Set<str>, Set<str>) = ([], Set.new(), Set.new())
+    for i in 0..r.len() {
+        let (name, kind) = (text_at(r, i, 1), text_at(r, i, 2))
+        if kind == "import" { let _ = imports.insert(move name) } else { uses.push(NameUse { line: int_at(r, i, 0), name, call: kind == "call" }) }
+    }
+    uses.sort_by({ (a: NameUse, b: NameUse) -> Ordering => a.line.cmp(b.line) })
+    for s in rows { let _ = names.insert(s.name.clone()) }
+    let i = g.files.len()
+    g.files.push(Source { id, path: path.clone(), rows, uses, imports, names, src: std.bytes.Bytes.new(), lines: [] })
+    g.at.insert(id, i)
+    i
+}
+
+/// Reads the text of file `i`, once.
+priv fn Graph.load(mut g: Graph, root: str, i: u64) needs { std.os.Libc } {
+    if g.files[i].lines.len() > 0 { return }
+    try { std.os.read_file("$root/${g.files[i].path}", mut g.files[i].src)? } catch { std.os.Errno { .. } => () }
+    g.files[i].lines = line_starts(g.files[i].src.view_of())
+}
+
+/// How many definitions of one name are worth telling apart.
+priv const MAX_DEFS: u64 = 24
+priv const MAX_MEANT: u64 = 6
+
+priv fn Graph.defs_of(mut g: Graph, mut db: bsqlite.Database, name: str) -> Vec<Row> needs { std.sys.Fs } fails { bsqlite.Error } {
+    if g.defs.lookup(name) is .Some(v) { return v }
+    let out: Vec<Row> = []
+    for r in rows_named(mut db, [name.clone()], MAX_DEFS)? {
+        if r.kind != "impl" && r.kind != "heading" && r.kind != "module" && r.kind != "const" { out.push(r.clone()) }
+    }
+    g.defs.insert(name.clone(), out.clone())
+    out
+}
+
+/// One use of a definition: how sure it is, and the line it is on.
+priv struct Callee { row: Row, weight: f32, line: i64 }
+
+/// How many leading directories two paths share.
+priv fn common_dirs(a: str, b: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..std.num.min(a.len(), b.len()) { if a.byte(i) != b.byte(i) { break }; if a.byte(i) == '/' { n += 1 } }
+    n
+}
+
+priv fn dir_part(path: str) -> str { match std.bytes.rfind_byte(path, '/') { .Some(i) => path[0..i].clone(), .None => "" } }
+
+/// The smallest class, or function made of functions, around line range of `x`.
+priv fn container_of(rows: Vec<Row>, x: Row) -> Option<Row> {
+    let best: Option<Row> = .None
+    for r in rows {
+        if r.start > x.start || r.end < x.end || same_symbol(r, x) || !(is_container(r.kind) || r.end - r.start > x.end - x.start) { continue }
+        best = .Some(r.clone())
+    }
+    best
+}
+
+/// The symbols called `name` directly or deeper inside `outer`.
+priv fn inside(rows: Vec<Row>, outer: Row, name: str) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for r in rows { if r.name == name && r.start >= outer.start && r.end <= outer.end && !same_symbol(r, outer) { out.push(r.clone()) } }
+    out
+}
+
+/// The definitions of `name` that belong to the type, class or factory `owner`.
+priv fn Graph.members(mut g: Graph, mut db: bsqlite.Database, owner: str, name: str) -> Vec<Row> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out: Vec<Row> = []
+    let files: Vec<i64> = []
+    for r in rows_named(mut db, [owner.clone()], 8)? {
+        if files.contains(r.file_id) { continue }
+        files.push(r.file_id)
+        let i = g.file(mut db, r.file_id, r.path)?
+        // In Rust the type is one symbol and each `impl` another of the same name.
+        for q in g.files[i].rows { if q.name == owner { for m in inside(g.files[i].rows, q, name) { if !holds(out, m) { out.push(m.clone()) } } } }
+    }
+    if out.len() > 0 { return out }
+    // An interface has no bodies. What a function of that return type builds, or a class that names
+    // it, does.
+    for r in g.defs_of(mut db, name)? {
+        let i = g.file(mut db, r.file_id, r.path)?
+        if container_of(g.files[i].rows, r) is .Some(c) { if has_word(c.sig, owner) { out.push(r.clone()) } }
+    }
+    out
+}
+
+priv fn holds(rows: Vec<Row>, x: Row) -> bool { for r in rows { if same_symbol(r, x) { return true } }; false }
+
+/// What `recv.name()` in `x` calls, going by what the file says `recv` is.
+priv fn Graph.method(mut g: Graph, mut db: bsqlite.Database, root: str, f: u64, x: Row, recv: str, name: str) -> Vec<Row> needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error } {
+    if recv == "self" || recv == "this" || recv == "cls" || recv == "Self" {
+        let .Some(c) = container_of(g.files[f].rows, x) else { return [] }
+        let out: Vec<Row> = []
+        for q in g.files[f].rows { if q.name == c.name { for m in inside(g.files[f].rows, q, name) { if !holds(out, m) { out.push(m.clone()) } } } }
+        return out
+    }
+    let types = types_of(g.files[f].src.view_of(), recv)
+    let out: Vec<Row> = []
+    for t in types { for m in g.members(mut db, t, name)? { if !holds(out, m) && (!is_side_path(m.path) || is_side_path(x.path)) { out.push(m.clone()) } } }
+    out
+}
+
+/// The outermost symbol around line `line`.
+priv fn top_at(rows: Vec<Row>, line: i64) -> str {
+    for r in rows { if r.start <= line && r.end >= line && r.kind != "module" && r.kind != "heading" { return r.name.clone() } }
+    ""
+}
+
+/// Whether the type that file `f` gives `recv` has a member `name`.
+priv fn Graph.declared(mut g: Graph, mut db: bsqlite.Database, root: str, f: u64, recv: str, name: str) -> bool needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error } {
+    for t in types_of(g.files[f].src.view_of(), recv) {
+        for r in rows_named(mut db, [t.clone()], 4)? {
+            if !is_type(r.kind) { continue }
+            let i = g.file(mut db, r.file_id, r.path)?
+            g.load(root, i)
+            let l = g.files[i].lines
+            let (from, to) = (std.num.max(r.start, 1).to_u64(), std.num.min(r.end.to_u64(), std.num.max(l.len(), 1) - 1))
+            if from < l.len() && from <= to && next_word_at(g.files[i].src.view_range(l[from - 1], l[to]), name, 0) is .Some(_) { return true }
+        }
+    }
+    false
+}
+
+/// The functions handed to `x` as `name`: looks where the function around `x` is imported, and from
+/// there outwards when what is given there was itself handed in.
+priv fn Graph.handed(mut g: Graph, mut db: bsqlite.Database, root: str, x: Row, name: str) -> Vec<Row> needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error } {
+    let (out, methods): (Vec<Row>, Vec<Row>) = ([], [])
+    let i0 = g.file(mut db, x.file_id, x.path)?
+    let ring: Vec<str> = [top_at(g.files[i0].rows, x.start)]
+    let seen: Set<i64> = Set.new()
+    for _ in 0u64..3 {
+        let next: Vec<str> = []
+        for owner in ring {
+            if owner.len() == 0 || is_common_name(owner) { continue }
+            let q = db.query_params("SELECT e.src_file_id, f.path FROM (SELECT DISTINCT src_file_id FROM edges WHERE dst_name = ?1 AND edge_kind != 'ref' LIMIT 40) e JOIN files f ON f.id = e.src_file_id", [bsqlite.OwnedVal.text(owner)])?
+            for k in 0..q.len() {
+                let (id, path) = (int_at(q, k, 0), text_at(q, k, 1))
+                if is_side_path(path) || seen.len() > 24 || !seen.insert(id) { continue }
+                let i = g.file(mut db, id, path)?
+                g.load(root, i)
+                for v in values_of(g.files[i].src.view_of(), name) {
+                    if v.starts_with(".") {
+                        // Who builds the thing this file hands on?
+                        for r in g.files[i].rows { if r.name == owner || !is_type(r.kind) && r.kind != "method" && r.end - r.start > 8 && !next.contains(r.name) && next.len() < 6 && uses_name(g.files[i], r, owner) { next.push(r.name.clone()) } }
+                        continue
+                    }
+                    let here: Vec<Row> = []
+                    for r in g.files[i].rows { if r.name == v && r.kind != "const" { here.push(r.clone()) } }
+                    if here.len() == 0 { for r in g.defs_of(mut db, v)? { if g.files[i].imports.contains(v) && r.kind != "method" { here.push(r.clone()) } } }
+                    for r in here { if !holds(out, r) && !same_symbol(r, x) { out.push(r.clone()) } }
+                }
+                // `{ name() {..} }` or `{ name: (..) => {..} }` is a symbol already.
+                for r in g.files[i].rows {
+                    if r.name != name || holds(out, r) || same_symbol(r, x) { continue }
+                    if container_of(g.files[i].rows, r) is .Some(c) { if uses_name(g.files[i], c, owner) && !holds(methods, r) { methods.push(r.clone()) } }
+                }
+            }
+        }
+        if out.len() > 0 { return out }
+        if methods.len() > 0 { return methods }
+        ring = move next
+    }
+    out
+}
+
+priv fn uses_name(f: Source, r: Row, name: str) -> bool {
+    for u in f.uses { if u.line >= r.start && u.line <= r.end && u.name == name { return true } }
+    false
+}
+
+/// The definitions `x` uses, calls before mentions, each in line order.
+priv fn Graph.callees(mut g: Graph, mut db: bsqlite.Database, root: str, x: Row) -> Vec<Callee> needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error } {
+    let f = g.file(mut db, x.file_id, x.path)?
+    g.load(root, f)
+    let names: Vec<(str, i64, bool)> = []
+    let hidden: Vec<(i64, i64)> = []
+    if is_folded(g.files[f].rows, x) {
+        for q in g.files[f].rows { if q.start > x.start && q.end <= x.end && q.end > q.start { hidden.push((q.start, q.end)) } }
+    }
+    let seen: Set<str> = Set.new()
+    let _ = seen.insert(x.name.clone())
+    for pass in 0u64..2 {
+        for u in g.files[f].uses {
+            if u.line < x.start || u.call != (pass == 0) { continue }
+            if u.line > x.end { break }
+            let folded = false
+            for h in hidden { if u.line >= h.0 && u.line <= h.1 { folded = true; break } }
+            if folded { continue }
+            if seen.insert(u.name.clone()) { names.push((u.name.clone(), u.line, u.call)) }
+        }
+    }
+    let side = is_side_path(x.path)
+    let lang = lang_of(x.path)
+    let strict = lang == .Ts || lang == .Js || lang == .Py
+    let dir = dir_part(x.path)
+    let out: Vec<Callee> = []
+    for n in names {
+        let all: Vec<Row> = []
+        for r in g.files[f].rows { if r.name == n.0 && r.kind != "impl" && r.kind != "const" && r.kind != "module" && r.kind != "heading" { all.push(r.clone()) } }
+        let tier: f32 = 1.0
+        let recv = if n.2 { receiver_of(line_at(g.files[f].src.view_of(), g.files[f].lines, n.1.to_u64()), n.0) } else { "" }
+        let typed = if recv.len() > 0 { g.method(mut db, root, f, x, recv, n.0)? } else { [] }
+        // `x.name()` is not the plain function of that name in this file.
+        if typed.len() == 0 && recv.len() > 0 && recv != "self" && recv != "this" {
+            let kept: Vec<Row> = []
+            for r in all { if r.kind == "method" || container_of(g.files[f].rows, r) is .Some(_) { kept.push(r.clone()) } }
+            all = kept
+        }
+        if typed.len() > 0 { all = typed.clone() }
+        else if all.len() == 0 {
+            let imported = g.files[f].imports.contains(n.0)
+            let defs = if is_common_name(n.0) && !imported { [] } else { g.defs_of(mut db, n.0)? }
+            for r in defs {
+                // Here a bare name comes from this file or an import, and `x.name()` is a method
+                // unless `x` is an imported module.
+                if strict && !imported && (recv.len() == 0 || (r.kind != "method" && !g.files[f].imports.contains(recv))) { continue }
+                all.push(r.clone())
+            }
+            defs = all
+            all = []
+            // Another language's definition is the last resort.
+            let own: Vec<Row> = []
+            for r in defs { if lang_of(r.path).mask() == lang.mask() { own.push(r.clone()) } }
+            if own.len() > 0 { defs = own }
+            for r in defs { if side || !is_side_path(r.path) { all.push(r.clone()) } }
+            if all.len() == 0 && defs.len() < 3 { for r in defs { if !is_test_path(r.path) { all.push(r.clone()) } } }
+            let known: Vec<Row> = []
+            if !imported && all.len() <= 12 {
+                for r in all {
+                    let i = g.file(mut db, r.file_id, r.path)?
+                    for w in g.files[f].imports.items_view() { if g.files[i].names.contains(w) { known.push(r.clone()); break } }
+                }
+            }
+            if imported {
+                tier = 0.9
+                // An import never brings in a method.
+                let free: Vec<Row> = []
+                for r in all { if r.kind != "method" { free.push(r.clone()) } }
+                if free.len() > 0 { all = free }
+            }
+            else if known.len() > 0 { tier = 0.9; all = known }
+            else {
+                let near: Vec<Row> = []
+                for r in all { if dir_part(r.path) == dir { near.push(r.clone()) } }
+                if near.len() > 0 { tier = 0.8; all = near } else {
+                    // The only thing of that name, when the name is not an everyday word, is the one.
+                    tier = if all.len() == 1 && !is_plain_word(n.0) { 0.75 } else { 0.35 }
+                    if all.len() > 2 { all = [] }
+                }
+            }
+        }
+        // A property nobody defines under its own name was handed in.
+        if n.2 && recv.len() > 0 && typed.len() == 0 && (all.len() == 0 || tier < 0.5) && !is_library_name(n.0) {
+            let given = if g.declared(mut db, root, f, recv, n.0)? { g.handed(mut db, root, x, n.0)? } else { [] }
+            if given.len() > 0 && given.len() < 4 { all = given; tier = 1.6 }
+        }
+        if all.len() == 0 || all.len() > MAX_MEANT { continue }
+        // Several types of one name: the file does not say which, and any guess misleads.
+        if all.len() > 1 && typed.len() == 0 && is_type(all[0].kind) && all[0].file_id != x.file_id { continue }
+        let w = tier / std.num.max(all.len(), 1).to_f32().sqrt() * (if n.2 { 1.0f32 } else { 0.6 })
+        // A mention of a function is often a variable of the same name.
+        for r in all { out.push(Callee { row: r.clone(), weight: if n.2 || is_type(r.kind) || tier == 0.9 { w } else { w * 0.4 }, line: n.1 }) }
+    }
+    out
+}
+
+/// The function that `x` is a step of: up through its callers, while there is just one, in the same
+/// file, that is about the question too.
+priv fn Graph.climb(mut g: Graph, mut db: bsqlite.Database, root: str, x: Row) -> Row needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error } {
+    let at = x.clone()
+    for _ in 0u64..3 {
+        let f = g.file(mut db, at.file_id, at.path)?
+        let from: Vec<Row> = []
+        for u in g.files[f].uses {
+            if !u.call || u.name != at.name || (u.line >= at.start && u.line <= at.end) { continue }
+            let owner: Option<Row> = .None
+            for r in g.files[f].rows { if r.start <= u.line && r.end >= u.line && (r.kind == "function" || r.kind == "method") { owner = .Some(r.clone()) } }
+            if owner is .Some(r) { if !holds(from, r) { from.push(r) } }
+        }
+        if from.len() != 1 || first_uses(mut db, at.name, 60)?.0.len() > 40 { break }
+        if g.topic(mut db, root, from[0])? < 0.3 { break }
+        at = from[0].clone()
+    }
+    at
+}
+
+/// Where to start reading, given what fits a question: the functions that fit it best themselves and
+/// call others that do. One already reached from another is left out.
+priv fn Graph.entries(mut g: Graph, mut ix: Index, found: Vec<Found>) -> Vec<Row> needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error } {
+    let near: Vec<Found> = []
+    let pool: Vec<Found> = []
+    let testing = g.terms.stems.contains("test")
+    for i in 0..std.num.min(found.len(), 60) {
+        let r = found[i].row
+        let v = found[i].score * (0.6 + 0.8 * g.terms.cover(r.name))
+        pool.push(Found { row: r.clone(), score: if !testing && find_text(r.name, "test") is .Some(_) { v * 0.3 } else { v } })
+    }
+    pool.sort_by({ (a: Found, b: Found) -> Ordering => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { .Equal } })
+    for f in pool {
+        if near.len() == 16 { break }
+        if (f.row.kind == "function" || f.row.kind == "method") && !is_side_path(f.row.path) && f.row.name != "__init__" && f.row.name != "constructor" { near.push(Found { row: f.row.clone(), score: f.score }) }
+    }
+    let root = ix.path.clone()
+    let (reach, total): (Vec<Vec<Row>>, Vec<f32>) = ([], [])
+    for x in near {
+        let (rows, sum): (Vec<Row>, f32) = ([], x.score)
+        for c in g.callees(mut ix.db, root, x.row)? {
+            rows.push(c.row.clone())
+            for y in near { if same_symbol(y.row, c.row) { sum += 0.5 * y.score * c.weight } }
+        }
+        reach.push(move rows)
+        total.push(sum)
+    }
+    let (out, gone): (Vec<Row>, Vec<bool>) = ([], Vec.filled(near.len(), false))
+    let first: f32 = 0.0
+    while out.len() < 6 {
+        let best = NOWHERE
+        for i in 0..near.len() { if !gone[i] && (best == NOWHERE || total[i] > total[best]) { best = i } }
+        if best == NOWHERE || total[best] < first * 0.3 { break }
+        if first == 0.0 {
+            first = total[best]
+            // The rest of an answer is mostly near its start.
+            let at = near[best].row
+            for k in 0..near.len() {
+                let r = near[k].row
+                total[k] = total[k] * (if r.path == at.path { 1.0f32 } else if dir_part(r.path) == dir_part(at.path) { 0.8 } else if common_dirs(r.path, at.path) > 1 { 0.6 } else { 0.4 })
+            }
+        }
+        let top = g.climb(mut ix.db, root, near[best].row)?
+        if holds(out, top) { gone[best] = true; continue }
+        out.push(top)
+        // What it calls, and what those call, will be printed under it.
+        let todo: Vec<u64> = [best]
+        while todo.len() > 0 {
+            let i = todo.pop() ?? 0
+            gone[i] = true
+            for k in 0..near.len() { if !gone[k] && holds(reach[i], near[k].row) { todo.push(k) } }
+        }
+    }
+    out
+}
+
+/// What a call to `name` is worth: less the more files make one, since those are helpers.
+priv fn Graph.rarity(mut g: Graph, mut db: bsqlite.Database, name: str) -> f32 needs { std.sys.Fs } fails { bsqlite.Error } {
+    if g.spread.lookup(name) is .Some(v) { return v }
+    let q = db.query_params("SELECT COUNT(DISTINCT src_file_id) FROM (SELECT src_file_id FROM edges WHERE dst_name = ?1 LIMIT 400)", [bsqlite.OwnedVal.text(name)])?
+    let files = if q.len() > 0 { int_at(q, 0, 0) } else { 0 }
+    let v: f32 = if files > 6 { 1.0 / (1.0 + 0.4 * log2(files.to_f32() / 6.0)) } else { 1.0 }
+    g.spread.insert(name.clone(), v)
+    v
+}
+
+/// How much of the topic a symbol is about, 0 to 1. Its name counts double.
+priv fn Graph.topic(mut g: Graph, mut db: bsqlite.Database, root: str, r: Row) -> f32 needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error } {
+    let n = g.terms.stems.len()
+    if n == 0 { return 0.0 }
+    let i = g.file(mut db, r.file_id, r.path)?
+    g.load(root, i)
+    let (name, body): (Vec<u32>, Vec<u32>) = (Vec.filled(n, 0u32), Vec.filled(n, 0u32))
+    g.terms.count(r.name, mut name)
+    let l = g.files[i].lines
+    let (from, to) = (std.num.max(r.start, 1).to_u64(), std.num.min(r.end.to_u64(), l.len() - 1))
+    if from < l.len() && from <= to { g.terms.count(g.files[i].src.view_range(l[from - 1], l[to]), mut body) }
+    let sum: f32 = 0.0
+    for k in 0..n { if name[k] > 0 { sum += 1.0 } else if body[k] > 0 { sum += 0.5 } }
+    sum / n.to_f32()
+}
+
+// ---- printing source ----
+
+/// Appends line `n` with its number.
+priv fn push_numbered(mut b: std.bytes.Bytes, d: [u8], lines: Vec<u64>, n: u64) {
+    if n >= lines.len() { return }
+    b.push_u64(n)
+    b.push_byte('\t')
+    b.push_bytes(line_at(d, lines, n))
+    b.push_byte('\n')
+}
+
+pub fn push_range(mut b: std.bytes.Bytes, d: [u8], lines: Vec<u64>, from: u64, to: u64) { for n in from..to + 1 { push_numbered(mut b, d, lines, n) } }
+
+/// Whether `r` prints as its own lines with one line for each symbol inside it: a long class, or a
+/// long function made of others.
+pub fn is_folded(rows: Vec<Row>, r: Row) -> bool {
+    if r.end - r.start < MAX_CLASS { return false }
+    let inner: i64 = 0
+    let shown = r.start
+    for q in rows { if q.start > shown && q.end <= r.end && !same_symbol(q, r) { inner += q.end - q.start + 1; shown = q.end } }
+    is_container(r.kind) || inner * 3 > r.end - r.start
+}
+
+/// The symbols inside `from..=to`, one to a line, with what is inside the long ones.
+pub fn push_outline(mut b: std.bytes.Bytes, rows: Vec<Row>, from: i64, to: i64) {
+    let (skip, open): (i64, Vec<i64>) = (0, [])
+    for r in rows {
+        if r.start < from || r.end > to || r.start <= skip { continue }
+        while open.len() > 0 && open[open.len() - 1] < r.start { let _ = open.pop() ?? 0 }
+        if !is_container(r.kind) && !is_folded(rows, r) { skip = r.end }
+        for _ in 0..open.len() + 1 { b.push_str("  ") }
+        b.push_str("${r.start}-${r.end} ${short_sig(r.sig)}\n")
+        open.push(r.end)
+    }
+}
+
+/// Whether a line holds no code. Python and shell comments start with `#`, as Rust attributes do.
+priv fn is_blank_or_comment(line: [u8], lang: Lang) -> bool {
+    let l = std.bytes.trim_ascii(line)
+    if l.len() == 0 { return true }
+    if lang == .Py { return l[0] == '#' }
+    starts(l, "//") || starts(l, "/*") || starts(l, "* ") || std.bytes.eq(l, "*") || starts(l, "*/")
+}
+
+/// A symbol of fewer lines is printed whole.
+priv const SHORT: u64 = 8
+/// Nothing shorter than this is folded.
+priv const MAX_CLASS: i64 = 120
+
+/// How much of a symbol to print.
+@derive(Copy, Eq)
+pub enum Detail {
+    /// Every line.
+    Whole
+    /// The lines that call, branch, return or fail.
+    Steps
+    /// The lines that call something of this repository, and the branches they are in.
+    Path
+}
+
+priv const STEP_WORDS: [str; 24] = [
+    "if", "else", "elif", "for", "while", "loop", "switch", "case", "match", "try", "catch", "except", "finally", "return", "throw", "raise", "fail", "yield",
+    "await", "with", "break", "continue", "defer", "go",
+]
+priv const LOG_STARTS: [str; 16] = [
+    "log.", "logger.", "logging.", "console.", "debug!", "trace!", "info!", "warn!", "error!", "print(", "println!", "eprintln!", "slog.", "fmt.Print", "tracing::", "self.logger.",
+]
+
+/// Whether a line says what happens next: control flow, not data or logging.
+priv fn is_step(line: [u8]) -> bool {
+    let l = std.bytes.trim_ascii(line)
+    let i: u64 = 0
+    while i < l.len() && (l[i] == '}' || l[i] == ')' || l[i] == ' ' || l[i] == ';') { i += 1 }
+    let from = i
+    while i < l.len() && l[i] >= 'a' && l[i] <= 'z' { i += 1 }
+    if i == from || (i < l.len() && is_word_byte(l[i])) { return false }
+    for k in 0..STEP_WORDS.len() { if std.bytes.eq(l[from..i], STEP_WORDS[k]) { return true } }
+    false
+}
+
+priv fn is_log(line: [u8]) -> bool {
+    let l = std.bytes.trim_ascii(line)
+    for k in 0..LOG_STARTS.len() { if starts(l, LOG_STARTS[k]) { return true } }
+    false
+}
+
+priv fn indent_of(line: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < line.len() && (line[i] == ' ' || line[i] == '\t') { i += 1 }
+    i
+}
+
+/// The lines in `calls`, and the conditions and loops around each.
+priv fn path_lines(d: [u8], lines: Vec<u64>, from: u64, to: u64, calls: Vec<i64>) -> Vec<u64> {
+    let (out, open): (Vec<u64>, Vec<(u64, u64)>) = ([], [])
+    for n in from + 1..to + 1 {
+        let line = line_at(d, lines, n)
+        if std.bytes.trim_ascii(line).len() == 0 { continue }
+        let at = indent_of(line)
+        while open.len() > 0 && open[open.len() - 1].1 >= at { let _ = open.pop() ?? (0, 0) }
+        if calls.contains(n.to_i64()) {
+            for x in open { if !out.contains(x.0) { out.push(x.0) } }
+            out.push(n)
+        }
+        if is_step(line) { open.push((n, at)) }
+    }
+    out
+}
+
+/// The source of `r`. `calls` are the lines that use something of the repository, in order; symbols
+/// inside a folded one are listed, not printed.
+priv fn push_symbol(mut b: std.bytes.Bytes, f: Source, r: Row, detail: Detail, calls: Vec<i64>) {
+    let (d, lang) = (f.src.view_of(), lang_of(f.path))
+    let (from, to) = (r.start.to_u64(), std.num.min(r.end.to_u64(), std.num.max(f.lines.len(), 1) - 1))
+    let folds: Map<u64, (u64, str)> = Map.new()
+    if is_folded(f.rows, r) {
+        let shown = r.start
+        for q in f.rows {
+            if q.start <= shown || q.end > r.end || q.end == q.start || same_symbol(q, r) { continue }
+            shown = q.end
+            folds.insert(q.start.to_u64(), (q.end.to_u64(), "${q.start}-${q.end} ${short_sig(q.sig)}\n"))
+        }
+    }
+    // The header runs to the line that opens the body.
+    let head = from
+    while head < to && head < from + 12 {
+        let l = std.bytes.trim_ascii(line_at(d, f.lines, head))
+        if l.len() > 0 && (l[l.len() - 1] == '{' || l[l.len() - 1] == ':') { break }
+        head += 1
+    }
+    if head == to || head == from + 12 { head = from }
+    let short = to - from < SHORT
+    let route = if detail == .Path { path_lines(d, f.lines, from, to, calls) } else { [] }
+    let (past, k): (u64, u64) = (0, 0)
+    let quoted = false
+    for n in from..to + 1 {
+        if n <= past { continue }
+        if folds.lookup(n) is .Some(x) { past = x.0; b.push_str(x.1); continue }
+        let line = line_at(d, f.lines, n)
+        if detail != .Whole {
+            if n == from && head > from {
+                b.push_str("$n\t${short_sig(r.sig)}\n")
+                past = head
+                continue
+            }
+            if n > from && is_blank_or_comment(line, lang) { continue }
+            if lang == .Py {
+                let t = std.bytes.trim_ascii(line)
+                let closes = std.bytes.ends_with(t, "\"\"\"") || std.bytes.ends_with(t, "'''")
+                if quoted { if closes { quoted = false }; continue }
+                if starts(t, "\"\"\"") || starts(t, "r\"\"\"") || starts(t, "'''") { quoted = !(closes && t.len() > 5); continue }
+            }
+            if detail == .Path && n > from && !route.contains(n) { continue }
+            while k < calls.len() && calls[k].to_u64() < n { k += 1 }
+            let used = k < calls.len() && calls[k].to_u64() == n
+            if n > from && !short && ((!used && !is_step(line)) || is_log(line)) { continue }
+        }
+        push_numbered(mut b, d, f.lines, n)
+    }
+}
+
+/// A long symbol's own lines, with one line for each symbol inside it.
+pub fn push_folded(mut b: std.bytes.Bytes, d: [u8], lines: Vec<u64>, path: str, rows: Vec<Row>, r: Row) {
+    let src = std.bytes.Bytes.new()
+    src.push_bytes(d)
+    push_symbol(mut b, Source { id: 0, path: path.clone(), rows: rows.clone(), uses: [], imports: Set.new(), names: Set.new(), src, lines: lines.clone() }, r, .Whole, [])
+}
+
+// ---- choosing what a target means ----
+
+/// What `target` names: the definition most likely meant first.
+pub fn pick(mut ix: Index, target: str) -> Vec<Row> needs { std.sys.Fs, std.os.Libc, MacPaths } fails { bsqlite.Error } {
+    let (file, sym) = split_target(target)
+    if file.len() > 0 { file = indexed_path(mut ix, file)? }
+    let all = resolve(mut ix.db, sym)?
+    let (outer, name) = split_name(sym)
+    let real = false
+    for r in all { if !is_test_path(r.path) { real = true } }
+    if !real && outer.len() > 0 {
+        all = []
+        // `app.turn` as code writes it: `app` is a variable, so no symbol holds `turn` by that name.
+        for near in [true, false] {
+            for r in resolve(mut ix.db, name)? { if (find_text(r.path, outer) is .Some(_)) == near && r.end > r.start && !is_test_path(r.path) { all.push(r.clone()) } }
+        }
+    }
+    let (exact, main, side): (bool, Vec<Row>, Vec<Row>) = (false, [], [])
+    for r in all { if r.path == file { exact = true } }
+    for r in all {
+        if file.len() > 0 && !(if exact { r.path == file } else { path_matches(r.path, file) }) { continue }
+        if r.kind == "impl" || r.kind == "heading" || is_side_path(r.path) { side.push(r.clone()) } else { main.push(r.clone()) }
+    }
+    for r in side { main.push(r.clone()) }
+    main
+}
+
+/// One line that says where else `name` is defined.
+pub fn push_others(mut b: std.bytes.Bytes, name: str, rows: Vec<Row>, shown: u64) {
+    if rows.len() <= shown { return }
+    b.push_str("also defined:")
+    for i in shown..std.num.min(rows.len(), shown + 8) { b.push_str("${if i > shown { "," } else { "" }} ${rows[i].path}:${rows[i].start}-${rows[i].end}") }
+    b.push_str(if rows.len() > shown + 8 { " and ${rows.len() - shown - 8} more ($name)\n" } else { "\n" })
+}
+
+// ---- trace ----
+
+/// A symbol reached by following calls; `up` is the one it was reached from.
+priv struct Node { folded: bool, bare: bool, carry: f32, row: Row, up: u64, line: i64, depth: u32, score: f32 }
+
+priv fn same_symbol(a: Row, b: Row) -> bool { a.file_id == b.file_id && a.start == b.start && a.name == b.name }
+
+priv const NOWHERE: u64 = 1_000_000_000
+
+priv fn drop_at(rows: Vec<Row>, at: u64) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for i in 0..rows.len() { if i != at { out.push(rows[i].clone()) } }
+    out
+}
+
+priv fn with_first(first: Row, rest: Vec<Row>) -> Vec<Row> {
+    let out: Vec<Row> = [first.clone()]
+    for r in rest { out.push(r.clone()) }
+    out
+}
+
+priv fn is_plain_word(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) < 'a' || s.byte(i) > 'z' { return false } }
+    true
+}
+
+/// How many symbols the tree may name beyond those whose source is printed.
+priv const MAX_BARE: u64 = 16
+
+/// Prints the steps of each target and of what it calls, as far as the budget goes. Words that name
+/// no symbol steer the choice; with no symbol at all this is a `find`.
+pub fn cmd_trace(mut ix: Index, targets: Vec<str>, opt: Options, mut o: Out) -> bool needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, MacPaths } fails { bsqlite.Error } {
+    let (roots, others): (Vec<Row>, std.bytes.Bytes) = ([], std.bytes.Bytes.new())
+    let words = ""
+    // What a name with several definitions means can be told from the names beside it.
+    let sure: Vec<str> = []
+    for t in targets { if !t.contains(" ") { let rows = pick(mut ix, t)?; if rows.len() == 1 { sure.push(rows[0].path.clone()) } } }
+    for t in targets {
+        let rows = if t.contains(" ") { [] } else { pick(mut ix, t)? }
+        // Beside a real name, a plain word that many things are called, or only a test, is a topic.
+        let in_test = rows.len() > 0 && is_side_path(rows[0].path) && split_target(t).0.len() == 0
+        let topic = targets.len() > 1 && (in_test || (is_plain_word(t) && rows.len() > 4) || (t.contains(".") && rows.len() > 8))
+        if rows.len() == 0 || topic { words = "$words $t"; continue }
+        if rows.len() > 1 {
+            let best: u64 = 0
+            let same = false
+            for i in 0..rows.len() {
+                if !same && sure.contains(rows[i].path) { same = true; best = i }
+            }
+            if !same { for i in 0..rows.len() { if !same { for p in sure { if !same && dir_part(p) == dir_part(rows[i].path) { same = true; best = i } } } } }
+            if best > 0 { let r = rows[best].clone(); rows = drop_at(rows, best); rows = with_first(r, rows) }
+        }
+        roots.push(rows[0].clone())
+        push_others(mut others, rows[0].name, rows, 1)
+    }
+    let g = Graph { files: [], at: Map.new(), defs: Map.new(), spread: Map.new(), terms: Terms.of(words) }
+    let (likely, spare): (Vec<Row>, Vec<Row>) = ([], [])
+    if roots.len() == 0 {
+        let found = find_code(mut ix, words, opt.pkg)?
+        for r in g.entries(mut ix, found)? { if roots.len() < 2 { roots.push(r.clone()) } else { spare.push(r.clone()) } }
+        if roots.len() == 0 { return cmd_find(mut ix, words, opt, mut o)? }
+        for f in found { if likely.len() < 10 && !holds(roots, f.row) && !holds(spare, f.row) && !is_side_path(f.row.path) { likely.push(f.row.clone()) } }
+    }
+    let root = ix.path.clone()
+    let open: Vec<Node> = []
+    for r in roots { open.push(Node { folded: false, bare: false, carry: 1.0, row: r.clone(), up: NOWHERE, line: 0, depth: 0, score: 100.0 }) }
+    let (done, text): (Vec<Node>, Vec<std.bytes.Bytes>) = ([], [])
+    let rest: Vec<Node> = []
+    let (used, room, bare): (u64, u64, u64) = (0, opt.budget * 4, 0)
+    let more: u64 = 0
+    loop {
+        // Room to spare goes to the next best place to start.
+        if open.len() == 0 && more < spare.len() && used < room * 6 / 10 {
+            open.push(Node { folded: false, bare: false, carry: 1.0, row: spare[more].clone(), up: NOWHERE, line: 0, depth: 0, score: 100.0 })
+            more += 1
+        }
+        if open.len() == 0 { break }
+        let best: u64 = 0
+        for i in 1..open.len() { if open[i].score > open[best].score { best = i } }
+        let .Some(x) = (try open.swap_remove(best)).ok() else { break }
+        let inside = false
+        for q in done { if q.row.file_id == x.row.file_id && !(q.folded && !same_symbol(q.row, x.row)) && q.row.start <= x.row.start && q.row.end >= x.row.end { inside = true } }
+        if inside { continue }
+        let next = g.callees(mut ix.db, root, x.row)?
+        let f = g.file(mut ix.db, x.row.file_id, x.row.path)?
+        // A call through a field or a parameter leads nowhere here, but it is still a step.
+        let calls: Vec<i64> = []
+        for u in g.files[f].uses { if u.call && u.line >= x.row.start && u.line <= x.row.end && !is_common_name(u.name) { calls.push(u.line) } }
+        g.load(root, f)
+        x.folded = is_folded(g.files[f].rows, x.row)
+        let b = std.bytes.Bytes.new()
+        push_symbol(mut b, g.files[f], x.row, if opt.full { .Whole } else { .Steps }, calls)
+        if !opt.full && b.len() > room / 5 {
+            let named: Set<str> = Set.new()
+            for c in next { if c.weight > 0.15 { let _ = named.insert(c.row.name.clone()) } }
+            let known: Vec<i64> = []
+            for u in g.files[f].uses { if u.call && u.line >= x.row.start && u.line <= x.row.end && named.contains(u.name) { known.push(u.line) } }
+            b.truncate(0)
+            push_symbol(mut b, g.files[f], x.row, .Path, known)
+            // One function of thousands of lines must not crowd out all it calls.
+            if b.len() > room / 2 {
+                let cut = room / 2
+                while cut > 0 && b.view_of()[cut - 1] != '\n' { cut -= 1 }
+                b.truncate(cut)
+                b.push_str("... (the rest: `bloodmap read ${x.row.path}:<from>-${x.row.end}`)\n")
+            }
+        }
+        if used + b.len() > room && done.len() > 0 {
+            // Its source has no room, but its place in the tree does.
+            if bare == MAX_BARE { rest.push(move x); break }
+            bare += 1
+            x.bare = true
+            b.truncate(0)
+        } else { used += b.len() + 40 }
+        let me = done.len()
+        for c in next {
+            // What a helper calls matters as little as the helper.
+            let v = c.weight * 0.8 * x.carry
+            if is_type(c.row.kind) { v = v * (if c.row.end - c.row.start > 40 { 0.12f32 } else { 0.3 }) }
+            // Long functions do the work, short ones help.
+            v = v * (0.5 + 0.0125 * std.num.min(c.row.end - c.row.start, 40).to_f32())
+            if c.row.file_id != x.row.file_id { v = v * g.rarity(mut ix.db, c.row.name)? }
+            if v < 0.01 { continue }
+            let carry = v
+            v = v * (1.0 + g.topic(mut ix.db, root, c.row)?)
+            let known = false
+            for q in done { if same_symbol(q.row, c.row) { known = true } }
+            if known { continue }
+            for i in 0..open.len() {
+                if !same_symbol(open[i].row, c.row) { continue }
+                known = true
+                if open[i].score < v && open[i].up != NOWHERE { open[i].score = v; open[i].carry = carry; open[i].up = me; open[i].line = c.line; open[i].depth = x.depth + 1 }
+            }
+            if !known { open.push(Node { folded: false, bare: false, carry, row: c.row.clone(), up: me, line: c.line, depth: x.depth + 1, score: v }) }
+        }
+        done.push(move x)
+        text.push(move b)
+    }
+    for n in open { rest.push(Node { folded: false, bare: false, carry: n.carry, row: n.row.clone(), up: n.up, line: n.line, depth: n.depth, score: n.score }) }
+    rest.sort_by({ (a: Node, b: Node) -> Ordering => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { .Equal } })
+
+    if o.json { return trace_json(done, text, mut o) }
+    for i in 0..done.len() {
+        if done[i].up != NOWHERE { continue }
+        push_tree(mut o.b, done, i, "", 0)
+        push_callers(mut o.b, mut ix.db, done[i].row)?
+    }
+    o.b.push_bytes(others.view_of())
+    if likely.len() > 0 {
+        o.b.push_str("also about this:")
+        for i in 0..likely.len() { o.b.push_str("${if i > 0 { "," } else { "" }} ${likely[i].name} ${likely[i].path}:${likely[i].start}-${likely[i].end}") }
+        o.b.push_byte('\n')
+    }
+    push_bare(mut o.b, done)
+    push_rest(mut o.b, rest)
+    // Files in the order they are reached, and each one's symbols in line order.
+    let files: Vec<str> = []
+    for n in done { if !files.contains(n.row.path) { files.push(n.row.path.clone()) } }
+    for p in files {
+        let order: Vec<u64> = []
+        for i in 0..done.len() { if done[i].row.path == p && !done[i].bare { order.push(i) } }
+        if order.len() == 0 { continue }
+        o.b.push_str("--- $p\n")
+        order.sort_by({ (a: u64, b: u64) -> Ordering => done[a].row.start.cmp(done[b].row.start) })
+        // A method of a class that is printed whole is there already.
+        let shown: i64 = 0
+        for i in order {
+            if done[i].row.end <= shown { continue }
+            o.b.push_bytes(text[i].view_of())
+            if !done[i].folded { shown = done[i].row.end }
+        }
+    }
+    true
+}
+
+/// The calls that led to each symbol, in the order they are written.
+priv fn push_tree(mut b: std.bytes.Bytes, all: Vec<Node>, i: u64, from: str, depth: u64) {
+    let r = all[i].row
+    for _ in 0..depth { b.push_str("  ") }
+    b.push_str(r.name)
+    b.push_byte(' ')
+    if r.path != from { b.push_str("${r.path}:") }
+    b.push_str("${r.start}-${r.end}\n")
+    let kids: Vec<u64> = []
+    for k in 0..all.len() { if all[k].up == i { kids.push(k) } }
+    kids.sort_by({ (a: u64, b: u64) -> Ordering => all[a].line.cmp(all[b].line) })
+    for k in kids { push_tree(mut b, all, k, r.path, depth + 1) }
+}
+
+priv fn push_callers(mut b: std.bytes.Bytes, mut db: bsqlite.Database, r: Row) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if is_common_name(r.name) { return }
+    // When several things have the name, only a file that imports it, or holds it, surely means this one.
+    let unsure = rows_named(mut db, [r.name.clone()], 4)?.len() > 1
+    let (uses, _) = first_uses(mut db, r.name, 200)?
+    let (n, last, seen): (u64, (str, str), Set<str>) = (0, ("", ""), Set.new())
+    if unsure {
+        let q = db.query_params("SELECT f.path FROM (SELECT DISTINCT src_file_id FROM edges WHERE dst_name = ?1 AND edge_kind = 'import') e JOIN files f ON f.id = e.src_file_id", [bsqlite.OwnedVal.text(r.name)])?
+        for i in 0..q.len() { let _ = seen.insert(text_at(q, i, 0)) }
+        let _ = seen.insert(r.path.clone())
+    }
+    for side in [false, true] {
+        for u in uses {
+            if n == 6 || u.kind != "call" || is_side_path(u.path) != side || (u.path == r.path && u.line >= r.start && u.line <= r.end) { continue }
+            if (u.path == last.0 && u.src == last.1) || (unsure && !seen.contains(u.path)) { continue }
+            last = (u.path.clone(), u.src.clone())
+            b.push_str("${if n == 0 { "called by:" } else { "," }} ${u.src}${if u.src.len() > 0 { " " } else { "" }}${u.path}:${u.line}")
+            n += 1
+        }
+        if n > 0 { break }
+    }
+    if n > 0 { b.push_byte('\n') }
+}
+
+/// Says which symbols of the tree have no source below it.
+priv fn push_bare(mut b: std.bytes.Bytes, all: Vec<Node>) {
+    let n: u64 = 0
+    for x in all { if x.bare { b.push_str("${if n == 0 { "in the tree only (`read` them if needed):" } else { "," }} ${x.row.name}"); n += 1 } }
+    if n > 0 { b.push_byte('\n') }
+}
+
+/// The best of what was reached but did not fit.
+priv fn push_rest(mut b: std.bytes.Bytes, rest: Vec<Node>) {
+    let n: u64 = 0
+    for x in rest {
+        if n == 8 { break }
+        if is_type(x.row.kind) || x.score < 0.05 { continue }
+        b.push_str("${if n == 0 { "not shown:" } else { "," }} ${x.row.name} ${x.row.path}:${x.row.start}-${x.row.end}")
+        n += 1
+    }
+    if n > 0 { b.push_byte('\n') }
+}
+
+priv fn trace_json(done: Vec<Node>, text: Vec<std.bytes.Bytes>, mut o: Out) -> bool {
+    o.b.push_byte('[')
+    for i in 0..done.len() {
+        let r = done[i].row
+        o.item()
+        o.str("path", r.path); o.num("start", r.start); o.num("end", r.end); o.str("name", r.name); o.str("kind", r.kind); o.str("signature", r.sig)
+        if done[i].up != NOWHERE { o.str("from", done[done[i].up].row.name); o.num("line", done[i].line) }
+        o.str("code", std.text.from_utf8_lossy(text[i].view_of()))
+        o.end()
+    }
+    o.b.push_str("]\n")
+    true
+}

@@ -10,7 +10,7 @@ namespace bloodmap
 
 pub const DIR: str = ".bloodmap"
 /// Bump whenever the schema or what the parser records changes.
-pub const FORMAT: u32 = 2
+pub const FORMAT: u32 = 3
 
 pub enum Fault { Os { what: str, code: i32 }, Sql(bsqlite.Error), Usage(str) }
 
@@ -104,7 +104,7 @@ priv fn manifest_says(path: str, what: str) -> bool needs { std.os.Libc } {
 }
 
 /// Worker count for syncing: more than eight only adds contention.
-priv fn sync_workers() -> u64 needs { std.os.Libc } { std.num.clamp(std.os.cpu_count(), 1, 8) }
+pub fn sync_workers() -> u64 needs { std.os.Libc } { std.num.clamp(std.os.cpu_count(), 1, 8) }
 
 /// Brings the index at `root` up to date and opens it. `force` rebuilds it from nothing.
 pub fn open_index(root: str, force: bool) -> Index needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys } fails { Fault } {
