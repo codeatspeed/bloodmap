@@ -13,3 +13,4 @@
 /dist/
 /bench/work/
 /bench-repos/
+__pycache__/

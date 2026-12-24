@@ -38,24 +38,46 @@ This adds the lines below to `AGENTS.md`, or to `CLAUDE.md` if that is the one y
 changes nothing. You can also paste them into any other file your agent reads, such as `.cursorrules`.
 
 ```markdown
-## Code navigation: use `bloodmap` before grep, cat or find
-`bloodmap` indexes every symbol in this repository and syncs itself on each call.
-- `bloodmap map --budget 2000`: ranked overview of the codebase. Start here.
-- `bloodmap map --pkg <dir>`: the same for one package.
-- `bloodmap sym <query>`: fuzzy-find a definition; prints `path:start-end | kind | signature`.
-- `bloodmap read <file:symbol>`: that symbol's source and the file's imports, nothing else.
-- `bloodmap refs <symbol>`: every caller, importer and mention. Run it before changing a signature.
+## Code navigation: use `bloodmap` before grep, cat, sed or find
+`bloodmap` knows every symbol in this repository and what calls it.
+- `bloodmap trace "<question>"` or `bloodmap trace <symbol>... [topic words]`: start here for "how does X work". Prints the call tree with file and line of every function, then the lines in each that call, branch, return or fail.
+- `bloodmap find <words>`: only the files and functions a question is about.
+- `bloodmap read <symbol|file:symbol|file:10-40|file>...`: exact numbered source of several at once; a file alone lists its functions.
+- `bloodmap refs <symbol>...`: its definitions, every import, call and mention, and other text that names it. Complete: no grep needed after it.
 - `bloodmap diff-ctx`: symbols touched by the current diff, and who calls them.
-Add `--json` for structured output. Read a whole file only when these are not enough.
-Fall back to grep for strings, comments and config, which are not symbols.
+Answers are already cut to what matters, so do not pipe them through `head`, `grep` or `sed`, and run one bloodmap command per shell call. Line numbers are exact: do not look them up again. When a trace has the answer, stop there. If a step is missing, `trace` or `read` just that symbol; if a question started at the wrong place, trace a name from its `also about this` line.
 ```
 
 Commit the file and everyone's agent knows.
 
+## Ask how something works
+
+`bloodmap trace` is the command to start with. Give it a name, or a question in words. It prints the functions
+involved as a tree, with the file and lines of each, and then the lines in them that call, branch, return or fail.
+
+```sh
+bloodmap trace Context.redirect
+bloodmap trace "how does a request reach its handler"
+bloodmap trace dispatch compose errors     # names first, then words that say what you are after
+```
+
+`--budget` says how many tokens the answer may take, counted as four bytes each. The default is 3,500. What
+didn't fit is still in the tree, so you can `read` it. `--full` prints whole functions instead of the lines that matter.
+
+**A question can start at the wrong place.** bloodmap matches its words to names, files and comments, and does not
+understand the sentence. The answer names other places it considered. If the tree looks unrelated, trace one of those,
+or a name you know.
+
+`bloodmap find` stops one step earlier. It lists the files and functions that some words are about:
+
+```sh
+bloodmap find cors preflight
+```
+
 ## See the whole codebase
 
 `bloodmap map` prints the exported signatures that the rest of the code depends on most, grouped by file.
-`--budget` says how many tokens the answer may take, counted as four bytes each. The default is 4,000.
+The default budget is 4,000 tokens.
 
 ```sh
 bloodmap map --budget 2000
@@ -74,22 +96,27 @@ bloodmap sym UserStore.save      # a method of one class
 
 Exact names come first, then names that start with your query, then names that contain it, then the rest.
 
-## Read one symbol
+## Read exactly what you need
 
-`bloodmap read` prints the lines of one definition and the imports of its file.
+`bloodmap read` prints source with its line numbers: definitions, ranges of lines, or several of either at once.
 
 ```sh
 bloodmap read Context.redirect
 bloodmap read src/context.ts:Context
+bloodmap read compose src/hono-base.ts:341-406
+bloodmap read src/context.ts               # a file alone lists what it defines
 ```
+
+`--imports` adds the imports of the file.
 
 If several files define the name, it lists them and prints no source. Put the path in front to pick one. The
 end of a path is enough: `context.ts:Context`.
 
 ## See who uses it
 
-`bloodmap refs` lists each line that imports, calls or mentions a name. It shows the first 100, and says how
-many more there are. `--limit 0` lists them all.
+`bloodmap refs` says where a name is defined, then lists each line that imports, calls or mentions it, grouped by
+file. It shows the first 100, and says how many more there are. `--limit 0` lists them all. You can ask for
+several names at once, though not with `--json`.
 
 ```sh
 bloodmap refs HTTPException --limit 0

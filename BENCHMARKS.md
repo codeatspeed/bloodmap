@@ -14,18 +14,18 @@ Everything but the [macOS](#macos) section was measured on this one:
 | System | Ubuntu 24.04.5 LTS, Linux 6.8.0-155, x86_64 |
 | Compiler | Blood 0.0.20 (#46d1449e), clang 20.1.2 |
 | Database | Blood's own `bsqlite`; no SQLite library is linked |
-| Binary | bloodmap 0.1.0 for `linux-x64`, static and stripped: **4,929,248 bytes** |
+| Binary | bloodmap 0.2.0 for `linux-x64`, static and stripped: **5,141,984 bytes** |
 
 ## Six repositories
 
 | Repository | Files | Lines | Symbols | Edges | Cold index | Touch 3 files | Edit 3 files | Peak RSS | DB size |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|
-| vitejs/vite | 2,971 | 178,372 | 6,244 | 67,866 | 290 ms | 36 ms | 61 ms | 17 MB | 6.2 MB |
-| shadcn-ui/ui | 6,434 | 939,333 | 18,537 | 360,365 | 270 ms | 51 ms | 49 ms | 32 MB | 29.0 MB |
-| django/django | 6,983 | 1,102,535 | 42,455 | 323,506 | 550 ms | 40 ms | 52 ms | 34 MB | 33.2 MB |
-| home-assistant/core | 31,887 | 7,537,645 | 219,680 | 2,971,318 | 2.82 s | 78 ms | 85 ms | 165 MB | 296.9 MB |
-| rust-lang/cargo | 2,798 | 431,499 | 14,647 | 202,139 | 590 ms | 40 ms | 59 ms | 23 MB | 17.6 MB |
-| anomalyco/blood | 7,158 | 4,181,509 | 175,189 | 4,251,569 | 2.83 s | 50 ms | 51 ms | 196 MB | 308.7 MB |
+| vitejs/vite | 2,971 | 178,372 | 7,390 | 67,835 | 240 ms | 74 ms | 70 ms | 18 MB | 6.2 MB |
+| shadcn-ui/ui | 6,434 | 939,333 | 19,307 | 360,414 | 820 ms | 148 ms | 91 ms | 33 MB | 29.2 MB |
+| django/django | 6,983 | 1,102,535 | 42,569 | 323,485 | 560 ms | 76 ms | 54 ms | 34 MB | 33.2 MB |
+| home-assistant/core | 31,887 | 7,537,645 | 219,680 | 2,971,318 | 3.82 s | 126 ms | 175 ms | 164 MB | 296.9 MB |
+| rust-lang/cargo | 2,798 | 431,499 | 14,650 | 202,139 | 330 ms | 66 ms | 58 ms | 23 MB | 17.6 MB |
+| anomalyco/blood | 7,158 | 4,181,503 | 175,526 | 4,250,270 | 4.29 s | 45 ms | 50 ms | 196 MB | 308.7 MB |
 
 - **Cold index:** `bloodmap map --budget 2000` with no `.bloodmap/`. Median of 5 runs, as is peak memory (RSS).
 - **Touch 3 files:** the same command after `touch` on three source files. Their contents are the same,
@@ -46,46 +46,46 @@ is one that the repository defines once, exports, and depends on more than any o
 
 | Repository | Symbol | `sym` | `refs` | `read` | `map` | `sym` answer | `refs` answer | `read` answer | `map` answer |
 |---|---|--:|--:|--:|--:|--:|--:|--:|--:|
-| vitejs/vite | `defineConfig` | 31 ms | 48 ms | 40 ms | 30 ms | 0.8 ms | 2.4 ms | 0.8 ms | 2.4 ms |
-| shadcn-ui/ui | `IconPlaceholder` | 32 ms | 59 ms | 25 ms | 41 ms | 0.8 ms | 3.2 ms | 0.5 ms | 2.6 ms |
-| django/django | `SimpleTestCase` | 42 ms | 53 ms | 43 ms | 46 ms | 2.9 ms | 4.8 ms | 0.9 ms | 2.6 ms |
-| home-assistant/core | `HomeAssistant` | 67 ms | 125 ms | 59 ms | 62 ms | 6.8 ms | 18 ms | 0.8 ms | 1.9 ms |
-| rust-lang/cargo | `assert_ui` | 42 ms | 43 ms | 38 ms | 28 ms | 2.8 ms | 2.3 ms | 0.5 ms | 2.0 ms |
-| anomalyco/blood | `Option` | 37 ms | 62 ms | 40 ms | 31 ms | 6.5 ms | 13 ms | 0.6 ms | 3.2 ms |
+| vitejs/vite | `defineConfig` | 53 ms | 54 ms | 55 ms | 48 ms | 0.9 ms | 2.9 ms | 0.9 ms | 2.4 ms |
+| shadcn-ui/ui | `IconPlaceholder` | 53 ms | 53 ms | 64 ms | 59 ms | 0.8 ms | 3.9 ms | 0.6 ms | 2.3 ms |
+| django/django | `SimpleTestCase` | 40 ms | 75 ms | 82 ms | 56 ms | 3.4 ms | 6.0 ms | 3.1 ms | 2.8 ms |
+| home-assistant/core | `HomeAssistant` | 111 ms | 97 ms | 104 ms | 162 ms | 8.9 ms | 21 ms | 4.1 ms | 2.3 ms |
+| rust-lang/cargo | `assert_ui` | 32 ms | 61 ms | 44 ms | 38 ms | 2.3 ms | 2.7 ms | 0.7 ms | 2.2 ms |
+| anomalyco/blood | `Option` | 74 ms | 48 ms | 61 ms | 53 ms | 7.9 ms | 16 ms | 0.6 ms | 3.0 ms |
 
 ## Four very large ones
 
 The same script, on the Kubernetes, VS Code, LLVM and Linux sources. The kernel and its index did not quite fit
-in memory: about 240 MB of each cold run came from disk, so 28 seconds is on the slow side.
+in memory: about 300 MB of each cold run came from disk, so 23 seconds is on the slow side.
 
 | Repository | Files | Lines | Symbols | Edges | Cold index | Touch 3 files | Edit 3 files | Peak RSS | DB size |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|
-| kubernetes/kubernetes | 26,459 | 5,998,363 | 175,168 | 3,218,260 | 2.69 s | 112 ms | 112 ms | 162 MB | 299.7 MB |
-| microsoft/vscode | 20,484 | 7,409,527 | 221,346 | 4,401,583 | 4.19 s | 63 ms | 108 ms | 214 MB | 364.1 MB |
-| llvm/llvm-project | 194,664 | 52,342,966 | 885,620 | 14,490,888 | 18.45 s | 376 ms | 400 ms | 707 MB | 1300.9 MB |
-| torvalds/linux | 98,046 | 45,214,850 | 963,411 | 18,972,482 | 27.62 s | 170 ms | 185 ms | 952 MB | 1843.4 MB |
+| kubernetes/kubernetes | 26,459 | 5,998,363 | 175,168 | 3,218,260 | 3.35 s | 95 ms | 124 ms | 161 MB | 299.7 MB |
+| microsoft/vscode | 20,484 | 7,409,521 | 254,032 | 4,413,707 | 7.93 s | 72 ms | 99 ms | 218 MB | 371.9 MB |
+| llvm/llvm-project | 194,664 | 52,342,958 | 885,732 | 14,488,899 | 16.52 s | 522 ms | 380 ms | 705 MB | 1300.8 MB |
+| torvalds/linux | 98,046 | 45,214,850 | 963,411 | 18,972,482 | 23.05 s | 195 ms | 240 ms | 944 MB | 1843.4 MB |
 
 | Repository | Symbol | `sym` | `refs` | `read` | `map` | `sym` answer | `refs` answer | `read` answer | `map` answer |
 |---|---|--:|--:|--:|--:|--:|--:|--:|--:|
-| kubernetes/kubernetes | `Duration` | 59 ms | 62 ms | 54 ms | 68 ms | 6.4 ms | 3.4 ms | 0.6 ms | 2.6 ms |
-| microsoft/vscode | `types` | 61 ms | 71 ms | 75 ms | 61 ms | 6.7 ms | 8.9 ms | 0.6 ms | 2.5 ms |
-| llvm/llvm-project | `uint8_t` | 252 ms | 253 ms | 263 ms | 192 ms | 9.2 ms | 7.6 ms | 0.5 ms | 3.1 ms |
-| torvalds/linux | `MODULE_DESCRIPTION` | 176 ms | 200 ms | 140 ms | 146 ms | 15 ms | 11 ms | 0.6 ms | 3.5 ms |
+| kubernetes/kubernetes | `Duration` | 90 ms | 121 ms | 90 ms | 89 ms | 8.9 ms | 4.6 ms | 0.7 ms | 3.0 ms |
+| microsoft/vscode | `types` | 109 ms | 58 ms | 58 ms | 71 ms | 8.4 ms | 10 ms | 0.6 ms | 2.4 ms |
+| llvm/llvm-project | `uint8_t` | 320 ms | 354 ms | 224 ms | 365 ms | 9.8 ms | 7.9 ms | 0.6 ms | 4.0 ms |
+| torvalds/linux | `MODULE_DESCRIPTION` | 164 ms | 122 ms | 146 ms | 148 ms | 18 ms | 10 ms | 0.6 ms | 3.1 ms |
 
 ## Against the targets
 
-The 5 ms query target is judged on the answer alone. Whole commands take 25 to 125 ms on the six, so none
+The 5 ms query target is judged on the answer alone. Whole commands take 32 to 162 ms on the six, so none
 of them would meet it.
 
 | Target | |
 |---|---|
-| Binary under 5 MB | **Met** |
-| Re-index 3 files in home-assistant within 15 ms | **Missed**: 78 ms touched, 85 ms edited |
-| Answer a query within 5 ms, home-assistant | `read` and `map` **met**; `sym` (6.8 ms) and `refs` (18 ms) **missed** |
-| Answer a query within 5 ms, the other five | `read` and `map` **met** on all; `sym` and `refs` missed on one, `anomalyco/blood` |
+| Binary under 5 MB | **Missed** by 3% on `linux-x64` (5.14 MB). **Met** on the other three, 4.4 to 4.8 MB |
+| Re-index 3 files in home-assistant within 15 ms | **Missed**: 126 ms touched, 175 ms edited |
+| Answer a query within 5 ms, home-assistant | `read` and `map` **met**; `sym` (8.9 ms) and `refs` (21 ms) **missed** |
+| Answer a query within 5 ms, the other five | `read` and `map` **met** on all; `sym` missed on `anomalyco/blood`, `refs` on that and on `django/django` |
 
 **Why re-indexing misses.** There is no daemon watching the files, so each command asks the system about
-every one of them. The table shows it: on home-assistant, `read` takes 59 ms in all and 0.8 ms of that is
+every one of them. The table shows it: on home-assistant, `read` takes 104 ms in all and 4.1 ms of that is
 the answer. Most of the rest is that check, over 31,887 files.
 
 **Why `refs` misses.** `HomeAssistant` is used all over that repository. `refs` prints the first 100 lines
@@ -98,9 +98,9 @@ symbols that `map` ranks highest in each repository, not ones picked by hand:
 
 | Repository | Symbols | The whole file, median | `bloodmap read`, median | Smaller than the file | Median saving |
 |---|--:|--:|--:|--:|--:|
-| honojs/hono | 200 | 1,397 | 132 | 195 of 200 | 91% |
-| django/django | 200 | 3,314 | 236 | 193 of 200 | 94% |
-| rust-lang/cargo | 200 | 13,853 | 232 | 198 of 200 | 98% |
+| honojs/hono | 200 | 1,420 | 68 | 192 of 200 | 93% |
+| django/django | 200 | 3,314 | 98 | 192 of 200 | 96% |
+| rust-lang/cargo | 200 | 13,853 | 74 | 199 of 200 | 99% |
 
 Counted by [`bench/tokens.py`](bench/tokens.py) with OpenAI's o200k_base tokenizer. Claude's counts differ a
 little. An agent seldom opens a whole large file, though, so this is not what a session saves.
@@ -171,7 +171,9 @@ with Linux. The four very large repositories, a cold disk cache and Intel Macs w
 ## How far to trust these
 
 The Linux machine is shared and noisy. The same command can take twice as long from one minute to the next, so
-read small differences between rows as noise. A cold disk cache was not
+read small differences between rows as noise. It was slower during these runs than when 0.1.0 was
+measured. With the two versions taking turns on six of the repositories, neither was clearly faster, except that a first index of `microsoft/vscode`
+took a third longer with 0.2.0 in one comparison and the same in another. Its 7.93 s above is from a slow moment: those comparisons had 4.9 to 5.1 s. A cold disk cache was not
 measured, and neither was the speed of the `linux-arm64` and `darwin-x64` binaries.
 
 [Accuracy, and other checks](bench/README.md), are on a page of their own.

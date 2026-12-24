@@ -12,7 +12,7 @@ const count = (x: number) => x.toLocaleString("en-US");
   <h2>The other {n - (strip.to - strip.from + 1)} can wait</h2>
   <p class="lede">
     Below is hono’s <code>{strip.path}</code>, one bar for each line. To change
-    <code>c.redirect()</code>, an agent needs the lines in red. <code>bloodmap read</code> prints those and the file’s imports.
+    <code>c.redirect()</code>, an agent needs the lines in red. <code>bloodmap read</code> prints just those.
   </p>
   <figure>
     <svg viewBox={`0 0 ${n} ${tall}`} preserveAspectRatio="none" role="img" aria-label={`${n} bars, one per line of the file. Lines ${strip.from} to ${strip.to} are highlighted.`}>

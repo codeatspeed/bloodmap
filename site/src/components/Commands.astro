@@ -3,20 +3,22 @@
 import guide from "../data/guide.json";
 import repo from "../data/repo.json";
 const say: Record<string, string> = {
+  trace: "How something works: what it calls, and the lines that matter in each function. Takes a name or a question.",
+  find: "The files and functions that some words are about.",
   map: "The signatures the rest of the code depends on most.", sym: "Find a definition by its name, or by some of its letters.",
-  read: "One definition, and the imports of its file.", refs: "Each line that imports, calls or mentions a name.",
+  read: "The exact source of one or more definitions, with line numbers.", refs: "Each line that imports, calls or mentions a name.",
   "diff-ctx": "What your uncommitted change touches, and who uses that.",
   init: "Teach your agent these commands. Running it again changes nothing.",
 };
 ---
 <section class="wrap" id="try">
   <div class="tabs" role="group" aria-label="Commands">
-    {guide.map((g, i) => <button type="button" data-command={i} aria-pressed={String(i === 3)}>{g.cmd[0]}</button>)}
+    {guide.map((g, i) => <button type="button" data-command={i} aria-pressed={String(i === 0)}>{g.cmd[0]}</button>)}
   </div>
   <div class="cols">
     <div class="side">
       {guide.map((g, i) => (
-        <fieldset data-flags={i} hidden={i !== 3}>
+        <fieldset data-flags={i} hidden={i !== 0}>
           <legend>{say[g.cmd[0]]}</legend>
           {g.flags.map(([flag, what], k) => <label><input type="checkbox" value={k} /><span><code>{flag}</code>{what}</span></label>)}
         </fieldset>
@@ -59,7 +61,7 @@ const say: Record<string, string> = {
   import { print } from "../scripts/output";
   const at = document.querySelector("#try")!, out = at.querySelector("pre")!, typed = at.querySelector(".typed")!, cost = at.querySelector(".cost b")!;
   const tabs = [...at.querySelectorAll<HTMLButtonElement>("[data-command]")], sets = [...at.querySelectorAll<HTMLFieldSetElement>("fieldset")];
-  let now = 3;
+  let now = 0;
   function show() {
     const g = guide[now], boxes = [...sets[now].querySelectorAll("input")];
     const bits = boxes.reduce((n, b, k) => n | (b.checked ? 1 << k : 0), 0), o = g.out[bits], json = boxes.some((b, k) => b.checked && g.flags[k][0] === "--json");

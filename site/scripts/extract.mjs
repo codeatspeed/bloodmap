@@ -41,8 +41,8 @@ for (const name of top) {
 const file = `${repo}/src/context.ts`, before = readFileSync(file, "utf8");
 const session = [];
 const step = (args, cut = 100) => { const text = run(...args); session.push({ cmd: args, tokens: tokens(text), lines: text.trimEnd().split("\n").slice(0, cut), more: Math.max(0, text.trimEnd().split("\n").length - cut) }); };
-step(["map", "--budget", "800"], 14);
 step(["sym", "redirect", "--limit", "4"]);
+step(["trace", "Context.redirect", "--budget", "600"], 24);
 step(["read", "Context.redirect"]);
 step(["refs", "redirect", "--limit", "8"]);
 const edited = before.replace("const locationString = String(location)\n", "const locationString = String(location)\n    if (!locationString) throw new TypeError('redirect() needs a location')\n");
@@ -51,6 +51,8 @@ try { writeFileSync(file, edited); step(["diff-ctx"], 12); } finally { writeFile
 
 // ---- the guide's commands, with every combination of their flags ----
 const guide = [
+  { cmd: ["trace", "Context.redirect"], base: ["--budget", "3500"], flags: [["--budget 600", "Fit the answer in about 600 tokens instead of 3,500."], ["--json", "Structured output, for scripts."]] },
+  { cmd: ["find", "cors preflight"], flags: [["--pkg src/middleware", "Only this directory."], ["--json", "Structured output, for scripts."]] },
   { cmd: ["map"], base: ["--budget", "4000"], flags: [["--budget 300", "Fit the answer in about 300 tokens instead of 4,000, at four bytes each."], ["--pkg src/jsx", "Only this directory."], ["--json", "Structured output, for scripts."]] },
   { cmd: ["sym", "redirect"], flags: [["--limit 3", "At most three answers instead of 20."], ["--pkg src/helper", "Only this directory."], ["--json", "Structured output, for scripts."]] },
   { cmd: ["read", "Context.redirect"], flags: [["--json", "Structured output, for scripts."]] },

@@ -4,9 +4,9 @@ import session from "../data/session.json";
 import strip from "../data/strip.json";
 import { agents } from "../data/agents";
 const about: Record<string, [string, string]> = {
-  map: ["Get the lay of the land", "The signatures the rest of the code depends on most, ranked and cut to the budget you give it."],
+  trace: ["See how it works", "The functions it calls, as a tree, and the lines in each that decide something."],
   sym: ["Find the symbol", "Fuzzy search over every definition, with exact line ranges and signatures."],
-  read: ["Read only that", "The symbol’s own source, plus the imports it relies on."],
+  read: ["Read only that", "The symbol’s own source, with line numbers."],
   refs: ["See who uses it", "Each line that imports, calls or mentions the name, so nothing breaks by surprise."],
   "diff-ctx": ["Check the damage", "After the edit: the symbols the diff touched, and every place that uses them."],
 };

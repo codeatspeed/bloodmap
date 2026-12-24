@@ -10,7 +10,7 @@ files):
 
 | | found | | extra |
 |---|---|---|---|
-| TS symbols | 1700 / 1700 | 100% | 120 |
+| TS symbols | 1700 / 1700 | 100% | 521 |
 | TS line ranges | 1727 / 1736 | 99.5% | |
 | TS exports | 782 / 782 | 100% | 89 |
 | TS imports | 3399 / 3409 | 99.7% | 0 |
@@ -19,8 +19,9 @@ files):
 | Python line ranges | 15760 / 15760 | 100% | 0 |
 | Python calls | 52923 / 52973 | 99.9% | 12 |
 
-The extra TypeScript symbols are abstract, overloaded and `declare`d members, and the extra exports
-are members of exported classes; bloodmap lists both on purpose. The nine line ranges are overloads,
+Of the extra TypeScript symbols, 408 are functions inside other functions and objects, which `trace` needs. The other
+113 are abstract and `declare`d members and types inside namespaces. The extra exports are members of exported
+classes. bloodmap lists all of these on purpose. The nine line ranges are overloads,
 which it joins into one symbol. Go, Rust and Blood have tests, but nothing here to compare with.
 
 On Django (2,940 Python files) it found all 39,545 definitions with their exact line ranges, and 189,808

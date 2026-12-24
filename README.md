@@ -6,20 +6,42 @@
 *⚠️ Built in pre-alpha Blood. Fast, experimental, and actively evolving.*
 
 A structural index of your codebase for AI coding agents. Instead of grepping and reading whole
-files, an agent asks for a ranked map, a symbol, its exact source, or everything that uses it.
+files, an agent asks how something works, for a symbol's exact source, or for everything that uses it.
 
 One native binary. No daemon, no server, no embeddings, no API keys, and nothing leaves your machine. Every command first syncs the
 index with what changed on disk, then answers.
 
 ```console
-$ bloodmap sym htpexc --limit 2
-src/http-exception.ts:46-78 | class | class HTTPException extends Error
-src/http-exception.ts:14-18 | type | type HTTPExceptionOptions = { res?: Response message?: string cause?: unknown }
+$ bloodmap trace getCookie --budget 300
+getCookie src/helper/cookie/index.ts:27-48
+  CookiePrefixOptions src/utils/cookie.ts:29-29
+  parse src/utils/cookie.ts:123-158
+    Cookie 8-8
+    trimCookieWhitespace 100-121
+    tryDecodeURIComponent src/utils/url.ts:184-185
+      tryDecode 83-95
+called by: deleteCookie src/helper/cookie/index.ts:142, jwk src/middleware/jwk/jwk.ts:101, jwt src/middleware/jwt/jwt.ts:101, ...
+in the tree only (`read` them if needed): Cookie
+--- src/helper/cookie/index.ts
+27	export const getCookie: GetCookie = (c, key?, prefix?: CookiePrefixOptions) => {
+29	  if (typeof key === 'string') {
+39	    const obj = parse(cookie, finalKey)
+45	  const obj = parse(cookie)
+--- src/utils/cookie.ts
+29	export type CookiePrefixOptions = 'host' | 'secure'
+100	const trimCookieWhitespace = (value: string): string => {
+123	export const parse = (cookie: string, name?: string): Cookie => {
+130	  for (const pairStr of pairs) {
+136	    const cookieName = trimCookieWhitespace(pairStr.substring(0, valueStartPos))
+...
 
 $ bloodmap refs UnsupportedPathError --limit 3
-src/router/common.case.test.ts:3 | import { UnsupportedPathError } from '../router'
-src/router/common.case.test.ts:1707 | new UnsupportedPathError(route)
-src/router/linear-router/router.test.ts:1 | import { UnsupportedPathError } from '../../router'
+defined src/router.ts:103-103 class UnsupportedPathError extends Error
+src/router/common.case.test.ts
+  3 import | import { UnsupportedPathError } from '../router'
+  1707 in runTest | new UnsupportedPathError(route)
+src/router/linear-router/router.test.ts
+  1 import | import { UnsupportedPathError } from '../../router'
 ... 47 more
 ```
 
@@ -41,15 +63,17 @@ Then run `bloodmap init --agent` in your project to teach your agents the comman
 
 | | |
 |---|---|
-| `bloodmap map [--budget 4000] [--pkg <dir>]` | The most depended-upon exported signatures, grouped by file, cut to a token budget (4 bytes a token) |
-| `bloodmap sym <query> [--pkg <dir>] [--limit 20]` | Fuzzy symbol search: `path:start-end \| kind \| signature`. `Class.method` works too |
-| `bloodmap read <file:symbol>` or `<symbol>` | One symbol's source and its file's imports. If the name is ambiguous, lists the candidates |
-| `bloodmap refs <symbol> [--pkg <dir>] [--limit 100]` | The lines that import, call or mention the name, and how many more there are. `--limit 0` lists them all |
+| `bloodmap trace <symbol>...` or `"<question>"` | How something works: the functions involved as a tree, then the lines in each that call, branch, return or fail. `--budget 3500` tokens, at 4 bytes each |
+| `bloodmap find <words>` | The files and functions that some words are about |
+| `bloodmap read <target>...` | Exact source with line numbers, by `symbol`, `file:symbol` or `file:10-40`, several at once. A file alone lists what it defines |
+| `bloodmap refs <symbol>...` | Where a name is defined, the lines that import, call or mention it, and how many more there are. `--limit 0` lists them all |
+| `bloodmap sym <query>` | Fuzzy symbol search: `path:start-end \| kind \| signature`. `Class.method` works too |
+| `bloodmap map [--budget 4000]` | The most depended-upon exported signatures, grouped by file, cut to a token budget |
 | `bloodmap diff-ctx [--staged]` | Symbols touched since `HEAD` (or staged), and who uses them |
-| `bloodmap init --agent` | Adds ten lines to `AGENTS.md` (or an existing `CLAUDE.md`) teaching agents these commands |
+| `bloodmap init --agent` | Adds eight lines to `AGENTS.md` (or an existing `CLAUDE.md`) teaching agents these commands |
 | `bloodmap index [--force]` | Only sync, and say what was done |
 
-`--json` works on every command. The exit status is 0 when something was found, 1 when nothing was,
+`--pkg <dir>` keeps to one directory, and `--json` works on every command. The exit status is 0 when something was found, 1 when nothing was,
 and 2 on an error.
 
 ## Languages
@@ -69,10 +93,10 @@ been measured against a reference parser. The counts are in [bench/README.md](be
 
 | Repository | Files | Lines | First index | After editing 3 files | A whole `refs` command | Of that, the answer | Peak memory |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| vitejs/vite | 2,971 | 178,372 | 290 ms | 61 ms | 48 ms | 2.4 ms | 17 MB |
-| django/django | 6,983 | 1,102,535 | 550 ms | 52 ms | 53 ms | 4.8 ms | 34 MB |
-| home-assistant/core | 31,887 | 7,537,645 | 2.82 s | 85 ms | 125 ms | 18 ms | 165 MB |
-| torvalds/linux | 98,046 | 45,214,850 | 27.62 s | 185 ms | 200 ms | 11 ms | 952 MB |
+| vitejs/vite | 2,971 | 178,372 | 240 ms | 70 ms | 54 ms | 2.9 ms | 18 MB |
+| django/django | 6,983 | 1,102,535 | 560 ms | 54 ms | 75 ms | 6.0 ms | 34 MB |
+| home-assistant/core | 31,887 | 7,537,645 | 3.82 s | 175 ms | 97 ms | 21 ms | 164 MB |
+| torvalds/linux | 98,046 | 45,214,850 | 23.05 s | 240 ms | 122 ms | 10 ms | 944 MB |
 
 Measured on a shared 6-CPU VPS running Linux. There are [figures for a Mac](BENCHMARKS.md#macos) too.
 Every command first checks each file for changes, which is most of its time in a large repository. The goal of re-indexing home-assistant within 15 ms is **not met**.
@@ -123,6 +147,7 @@ writes the database file directly instead, which is many times faster than inser
 | `src/indexer.blood`, `src/rank.blood` | the parallel full build, and PageRank |
 | `src/bulk.blood` | the SQLite file writer |
 | `src/db.blood` | locking, sync and incremental updates |
+| `src/trace.blood`, `src/receiver.blood`, `src/find.blood` | call trees, and finding code from a question |
 | `src/search.blood`, `src/commands.blood`, `src/main.blood` | fuzzy search and the CLI |
 
 ## Development

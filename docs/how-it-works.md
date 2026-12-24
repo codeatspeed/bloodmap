@@ -1,7 +1,7 @@
 # How it works
 
-bloodmap is about 4,800 lines of [Blood](https://github.com/anomalyco/blood). It has two jobs: keep a small
-database in step with the files on disk, and answer five kinds of question from it.
+bloodmap is about 7,000 lines of [Blood](https://github.com/anomalyco/blood). It has two jobs: keep a small
+database in step with the files on disk, and answer a few kinds of question from it.
 
 ## One command, start to finish
 
@@ -57,6 +57,20 @@ the files that define the names it uses. Each symbol then collects what flows th
 
 The sums are done in whole numbers, so the same files always get the same ranks, whichever order the
 threads read them in.
+
+## Tracing
+
+`trace` answers "how does this work" in one call, so that an agent doesn't have to search, read, and search again.
+
+1. **Where to start.** For a name, its definition. For a question, the functions whose names, files and code have the most of
+   its words, with rare words counting for more. From there it climbs to whoever calls several of them.
+2. **What it calls.** Names are matched without types, so one call can have many possible targets. Imports, the file, and what is
+   known about the variable in front of the dot decide between them. If nothing does, the call is left out.
+3. **What to print.** The tree comes first. Then, until the budget is spent, the lines of each function that call, branch,
+   return or fail, best match first.
+
+This is guesswork with good odds, not a compiler's call graph. It can miss a call made through an interface or a table of
+functions, and a question in words can lead to the wrong part of the code.
 
 ## Nothing leaves your machine
 

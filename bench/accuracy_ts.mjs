@@ -16,6 +16,7 @@ const importsOf = db.prepare("SELECT dst_name n FROM edges WHERE src_file_id = ?
 const callsOf = db.prepare("SELECT dst_name n, line l FROM edges WHERE src_file_id = ? AND edge_kind = 'call'");
 
 const tally = () => ({ hit: 0, miss: 0, extra: 0, missed: [], extras: [] });
+const nested = [], unexplained = []; // extra symbols that are functions inside other code, and the rest
 const T = { symbols: tally(), "symbol line ranges": tally(), exports: tally(), imports: tally(), calls: tally() };
 function compare(t, want, got, path) {
   for (const w of want) if (got.has(w)) t.hit++; else { t.miss++; t.missed.push(`${path}: ${w}`); }
@@ -50,7 +51,9 @@ for (const f of files) {
   };
   sf.statements.forEach(top);
   for (const name of exported) if (want.symbols.has(name)) want.exports.add(name);
+  const inner = new Set(), isFunction = (n) => n && (ts.isArrowFunction(n) || ts.isFunctionExpression(n));
   const visit = (n) => {
+    if (((ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isAccessor(n) || ts.isFunctionExpression(n)) && n.body) || isFunction(n.initializer)) inner.add(n.name?.getText(sf).replace(/^#/, ""));
     // The index also records which module a file imports, by its base name.
     if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier) want.imports.add(n.moduleSpecifier.text.replace(/\/+$/, "").replace(/^.*\//, "").replace(/(.)\.[^.]*$/, "$1"));
     if (ts.isImportDeclaration(n) && n.importClause) {
@@ -69,6 +72,7 @@ for (const f of files) {
   visit(sf);
   const syms = symsOf.all(f.id);
   compare(T.symbols, want.symbols, new Set(syms.map((s) => s.name).filter((n) => !overloads.has(n) || want.symbols.has(n))), f.path);
+  for (const { name } of syms) if (!want.symbols.has(name) && !overloads.has(name)) (inner.has(name) ? nested : unexplained).push(`${f.path}: ${name}`);
   // A range is only wrong if the name was found but its lines were not.
   const got = new Set(syms.map((s) => `${s.name}:${s.s}-${s.e}`)), names = new Set(syms.map((s) => s.name));
   compare(T["symbol line ranges"], new Set([...want.ranges].filter((r) => names.has(r.slice(0, r.lastIndexOf(":"))) && !overloads.has(r.slice(0, r.lastIndexOf(":"))))), got, f.path);
@@ -82,3 +86,5 @@ for (const [k, t] of Object.entries(T)) {
   console.log(`${k.padEnd(20)} found ${t.hit}/${t.hit + t.miss} (${((100 * t.hit) / (t.hit + t.miss)).toFixed(1)}%)${k.endsWith("ranges") ? "" : `, extra ${t.extra} (precision ${((100 * t.hit) / (t.hit + t.extra)).toFixed(1)}%)`}`);
   if (process.env.SHOW) console.log("  missed:", t.missed.slice(0, +process.env.SHOW).join(" | "), "\n  extra:", t.extras.slice(0, +process.env.SHOW).join(" | "));
 }
+console.log(`extra symbols: ${new Set(nested).size} are functions nested in other code, ${new Set(unexplained).size} are not`);
+if (process.env.SHOW) console.log("  not:", unexplained.slice(0, +process.env.SHOW).join(" | "));
