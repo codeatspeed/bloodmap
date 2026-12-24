@@ -18,5 +18,7 @@ for a in "$@"; do
       ;;
   esac
 done
+# lld, unless BLOODMAP_LD names another way: empty means clang's own linker, which is what Macs have.
+ld=${BLOODMAP_LD--fuse-ld=lld}
 # shellcheck disable=SC2086 # the flags are meant to split
-exec clang -fuse-ld=lld $BLOODMAP_LINK_FLAGS "$@" -fuse-ld=lld
+exec clang $ld ${BLOODMAP_LINK_FLAGS:-} "$@" $ld
