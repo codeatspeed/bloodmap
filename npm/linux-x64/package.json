@@ -1,6 +1,6 @@
 {
   "name": "@bloodmap/linux-x64",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "The bloodmap binary for Linux x86-64.",
   "license": "MIT",
   "homepage": "https://codeatspeed.github.io/bloodmap/",

@@ -1,90 +1,217 @@
 #!/usr/bin/env python3
-"""Gives Claude Code the same tasks with and without bloodmap, and compares what they cost.
+"""Asks coding agents questions about real repositories, with bloodmap, with other code-search tools, and with none.
 
-    python3 bench/agents.py run <bloodmap> <directory> <hono clone> <django clone> <cargo clone>
-    python3 bench/agents.py report <directory>
+    python3 bench/agents.py setup  <dir> <repositories,>             clone each one once per tool
+    python3 bench/agents.py index  <dir> <repositories,>             build every index, and time it
+    python3 bench/agents.py run    <dir> <agents,> <arms,> <tasks,> <attempts> [at once]
+    python3 bench/agents.py report <dir> [results.json]              the table, and the results as JSON
 
-`run` clones the three repositories into <directory> for every attempt and keeps each transcript there.
-It uses your Claude account: the 30 attempts cost about $3.75 at API prices. `report` reads the
-transcripts, prints the table, and writes bench/agents.json.
+Agents: claude, codex. Arms: none, bloodmap, codegraph, cbm (codebase-memory-mcp), serena.
+Put the tools, or links to them, in <dir>/tools: `bloodmap`, `codegraph`, `codebase-memory-mcp`, `serena`.
+Go repositories also need `go` and `gopls` there, for Serena.
 
-Both sides get the same model, tools and question. The one with bloodmap also has it on PATH, and has
-the text that `bloodmap init --agent` writes added to its system prompt. It starts without an index.
-The tasks were chosen before any of their results were seen.
+`run` uses your Claude and Codex accounts, and starts Codex WITHOUT its sandbox, so give it only
+clones you can throw away. Every transcript is kept in <dir>/runs; attempts already there are skipped.
+
+Each arm gets the same agent, model, built-in tools and question. A tool is set up the way its own
+documentation says: bloodmap and CodeGraph as a command plus the instructions they write into AGENTS.md,
+CodeGraph, codebase-memory-mcp and Serena as MCP servers. Optional extras, such as hooks that rewrite the
+agent's own commands, are left out for all. Indexes are built before any attempt.
 """
-import collections, json, os, pathlib, shutil, statistics, subprocess, sys
+import collections, json, os, pathlib, re, shutil, statistics as st, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 
-EXPLORE = "Name the functions involved, in the order they run, each with its file and line. Do not change any files."
-TASKS = {
-    "cargo-explore": ("cargo", "How does cargo decide whether a unit is fresh or has to be rebuilt? " + EXPLORE),
-    "django-explore": ("django", "How does Django decide which migrations to run, and in what order, when someone runs `manage.py migrate`? " + EXPLORE),
-    "hono-explore": ("hono", "How does hono find the handlers for a request and run them, middleware included? " + EXPLORE),
-    "django-impact": ("django", "I plan to add a required `user` parameter to `get_deleted_objects` in the admin. List every place in this repository that imports, calls or overrides it, with file and line, and say in a few words what each one would need. Do not change any files."),
-    "hono-edit": ("hono", "Make `c.redirect()` throw a TypeError when it is given an empty location, and add a test for it. Then tell me which non-test code in this repository calls `redirect` and could pass an empty location. Dependencies are not installed, so do not run the tests."),
-}
-SIDES = ("without", "with")
-RUNS = 3
-TOOLS = "Bash,Read,Edit,Write,Grep,Glob"
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from agent_tasks import NEW, REPOS, TUNED
+
+TASKS = {**NEW, **TUNED}
+ARMS = ("none", "bloodmap", "codegraph", "cbm", "serena")
+CLAUDE, CODEX, EFFORT = "sonnet", "gpt-6.3-astra", "low"
+# Dollars per million input, cached and output tokens. Codex reports tokens only.
+CODEX_PRICE = (8.0, 0.4, 40.0)
+# Agent instructions a repository brings along would differ from the tools' own.
+DROP = (".claude", ".codex", ".agents")
+
+
+def tool_env(d, arm):
+    home = d / "home"
+    home.mkdir(exist_ok=True)
+    env = {"HOME": str(home), "DO_NOT_TRACK": "1", "CODEGRAPH_TELEMETRY": "0", "PATH": f"{d / 'tools'}:{os.environ['PATH']}"}
+    if arm == "serena":
+        env.update({k: os.environ.get(k, str(pathlib.Path.home() / v)) for k, v in (("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo"))})
+    return env
+
+
+def setup(d, repos):
+    for repo in repos:
+        url, commit, _ = REPOS[repo]
+        first = d / "repos" / "none" / repo
+        if not first.exists():
+            subprocess.run(["git", "clone", "-q", url, first], check=True)
+            subprocess.run(["git", "-C", first, "checkout", "-q", commit], check=True)
+            for x in DROP: shutil.rmtree(first / x, ignore_errors=True)
+            for name in ("AGENTS.md", "CLAUDE.md"):
+                for f in first.rglob(name):
+                    if "node_modules" not in f.parts: f.unlink()
+        for arm in ARMS[1:]:
+            to = d / "repos" / arm / repo
+            if not to.exists(): shutil.copytree(first, to, symlinks=True)
+
+
+def index(d, repos):
+    out = d / "index.json"
+    done = json.loads(out.read_text()) if out.exists() else {}
+    for repo in repos:
+        for arm in ARMS[1:]:
+            if f"{arm} {repo}" in done: continue
+            at, tool, env = d / "repos" / arm / repo, d / "tools", {**os.environ, **tool_env(d, arm)}
+            if arm == "serena": subprocess.run([tool / "serena", "project", "create", "--language", REPOS[repo][2], "."], cwd=at, env=env, capture_output=True)
+            cmd = {"bloodmap": [tool / "bloodmap", "index", "--force"], "codegraph": [tool / "codegraph", "init"],
+                   "cbm": [tool / "codebase-memory-mcp", "cli", "index_repository", "--repo-path", at], "serena": [tool / "serena", "project", "index", "."]}[arm]
+            a = time.time()
+            p = subprocess.run(cmd, cwd=at, env=env, capture_output=True, text=True)
+            done[f"{arm} {repo}"] = {"seconds": round(time.time() - a, 2), "code": p.returncode}
+            print(arm, repo, done[f"{arm} {repo}"], (p.stdout + p.stderr)[-200:] if p.returncode else "", flush=True)
+            out.write_text(json.dumps(done, indent=1))
+
+
+def server(d, arm, agent, repo):
+    """The MCP server of an arm: its name, command and arguments."""
+    tool = d / "tools"
+    if arm == "codegraph": return "codegraph", tool / "codegraph", ["serve", "--mcp", "--no-telemetry"]
+    if arm == "cbm": return "codebase-memory-mcp", tool / "codebase-memory-mcp", []
+    if arm == "serena": return "serena", tool / "serena", ["start-mcp-server", "--context", "claude-code" if agent == "claude" else "codex", "--project", str(repo), "--enable-web-dashboard", "false"]
+    return None
+
+
+def instructions(d, arm):
+    if arm == "bloodmap": return subprocess.run([d / "tools/bloodmap", "init", "--print"], capture_output=True, text=True, check=True).stdout
+    # What `codegraph install` writes into AGENTS.md, saved there by hand.
+    if arm == "codegraph": return (d / "codegraph-instructions.md").read_text()
+    return ""
 
 
 def attempt(job):
-    out, binary, sources, task, side, k = job
-    repo, question = TASKS[task]
-    work = out / "work" / f"{side}{k}" / task
-    shutil.rmtree(work, ignore_errors=True)
-    subprocess.run(["git", "clone", "-q", sources[repo], work], check=True)
-    env, extra = dict(os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1"), []
-    if side == "with":
-        env["PATH"] = f"{binary.parent}:{env['PATH']}"
-        subprocess.run([binary, "init", "--agent"], cwd=work, check=True, stdout=subprocess.DEVNULL)
-        extra = ["--append-system-prompt", (work / "AGENTS.md").read_text()]
-    command = ["claude", "-p", question, *extra, "--model", "sonnet", "--setting-sources", "project", "--strict-mcp-config",
-               "--no-session-persistence", "--tools", TOOLS, "--allowedTools", TOOLS, "--output-format", "stream-json", "--verbose"]
-    with open(out / f"{task}.{side}.{k}.jsonl", "w") as f:
-        subprocess.run(command, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=f, check=True)
-    print(task, side, k, flush=True)
+    d, agent, arm, task, k = job
+    path = d / "runs" / f"{task}.{agent}.{arm}.{k}.jsonl"
+    if path.exists() or agent in stopped: return
+    repo, question = (d / "repos" / arm / TASKS[task][0]).resolve(), TASKS[task][1]
+    env = dict(os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", MCP_TIMEOUT="120000")
+    if arm in ("bloodmap", "codegraph"):
+        own = d / "path" / arm
+        own.mkdir(parents=True, exist_ok=True)
+        if not (own / arm).exists(): (own / arm).symlink_to(d / "tools" / arm)
+        env["PATH"] = f"{own}:{env['PATH']}"
+    mcp, extra = server(d, arm, agent, repo), instructions(d, arm)
+    if agent == "claude":
+        tools = "Bash,Read,Edit,Write,Grep,Glob"
+        c = ["claude", "-p", question, "--model", CLAUDE, "--setting-sources", "project", "--strict-mcp-config", "--no-session-persistence", "--output-format", "stream-json", "--verbose", "--max-budget-usd", "2"]
+        if extra: c += ["--append-system-prompt", extra]
+        if mcp:
+            c += ["--mcp-config", json.dumps({"mcpServers": {mcp[0]: {"command": str(mcp[1]), "args": mcp[2], "env": tool_env(d, arm)}}})]
+            tools += ",ToolSearch"
+        c += ["--tools", tools, "--allowedTools", tools + (f",mcp__{mcp[0]}" if mcp else "")]
+    else:
+        c = ["codex", "exec", "--json", "--ephemeral", "--ignore-user-config", "-m", CODEX, "-c", f'model_reasoning_effort="{EFFORT}"', "-c", 'approval_policy="never"', "-s", "danger-full-access"]
+        if extra: c += ["-c", "developer_instructions=" + json.dumps(extra)]
+        if mcp:
+            n = "mcp_servers." + mcp[0].replace("-", "_")
+            c += ["-c", f"{n}.command={json.dumps(str(mcp[1]))}", "-c", f"{n}.args={json.dumps(mcp[2])}", "-c", f"{n}.startup_timeout_sec=120"]
+            for a, b in tool_env(d, arm).items(): c += ["-c", f"{n}.env.{a}={json.dumps(b)}"]
+        c.append(question)
+    a = time.time()
+    try:
+        p = subprocess.run(c, cwd=repo, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=900)
+        said, code, err = p.stdout, p.returncode, p.stderr[-600:]
+    except subprocess.TimeoutExpired as e:
+        said, code, err = (e.stdout or b"").decode(errors="replace"), -1, "timed out"
+    if code and LIMIT.search(said):
+        stopped.add(agent)
+        return print(path.name, "not counted: the account's usage limit", flush=True)
+    path.write_text(said + json.dumps({"type": "bench", "seconds": round(time.time() - a, 1), "code": code, "err": err}) + "\n")
+    print(path.name, code, round(time.time() - a), flush=True)
 
 
-def report(out):
-    rows = collections.defaultdict(list)
-    for path in out.glob("*.jsonl"):
-        task, side, _ = path.name.split(".", 2)
-        calls = own = 0
-        for line in path.read_text().splitlines():
-            try: event = json.loads(line)
-            except ValueError: continue
-            if event.get("type") == "assistant":
-                for part in event["message"]["content"]:
-                    if part["type"] == "tool_use":
-                        calls += 1
-                        own += "bloodmap " in part["input"].get("command", "")
-            if event.get("type") == "result":
-                u = event["usage"]
-                rows[task, side].append({"usd": event["total_cost_usd"], "calls": calls, "bloodmap_calls": own, "seconds": event["duration_ms"] / 1000,
-                    "input_tokens": u["input_tokens"] + u["cache_creation_input_tokens"] + u["cache_read_input_tokens"],
-                    "models": sorted(event["modelUsage"])})
-    data = {}
-    for task in TASKS:
-        data[task] = {side: {"runs": len(r := rows[task, side]), **{key: round(statistics.median(x[key] for x in r), 3) for key in ("usd", "calls", "bloodmap_calls", "seconds", "input_tokens")},
-                             "usd_each": sorted(round(x["usd"], 3) for x in r)} for side in SIDES}
-    models = sorted({m for r in rows.values() for x in r for m in x["models"]})
-    (pathlib.Path(__file__).parent / "agents.json").write_text(json.dumps({"models": models, "tasks": data}, indent=1) + "\n")
-    print("| Task | Cost without | Cost with | | Tool calls | Input tokens | Time |\n|---|--:|--:|--:|--:|--:|--:|")
-    for task, d in data.items():
-        a, b = d["without"], d["with"]
-        k = lambda x: f"{x / 1000:.0f}k"
-        print(f"| {task} | ${a['usd']:.3f} | ${b['usd']:.3f} | {(b['usd'] / a['usd'] - 1) * 100:+.0f}% | {a['calls']:.0f} → {b['calls']:.0f} | {k(a['input_tokens'])} → {k(b['input_tokens'])} | {a['seconds']:.0f} → {b['seconds']:.0f} s |")
-    print("models:", ", ".join(models))
+LIMIT = re.compile(r"hit your (usage )?limit|usage limit reached|rate_limit_error")
+stopped = set()  # agents whose account has run out: their other attempts are left for a later `run`
 
 
-if len(sys.argv) == 7 and sys.argv[1] == "run":
-    out = pathlib.Path(sys.argv[3]).resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    sources = dict(zip(("hono", "django", "cargo"), (os.path.realpath(p) for p in sys.argv[4:7])))
-    jobs = [(out, pathlib.Path(sys.argv[2]).resolve(), sources, t, s, k) for k in range(1, RUNS + 1) for t in TASKS for s in SIDES]
-    with ThreadPoolExecutor(5) as pool: list(pool.map(attempt, jobs))
-elif len(sys.argv) == 3 and sys.argv[1] == "report":
-    report(pathlib.Path(sys.argv[2]))
-else:
-    sys.exit(__doc__)
+def is_own(command): return "bloodmap " in command or "codegraph " in command
+
+
+def load(p):
+    """What one attempt cost and answered."""
+    r = {"usd": 0, "calls": 0, "own": 0, "answer": "", "code": 0, "seconds": 0}
+    for line in p.read_text().splitlines():
+        try: e = json.loads(line)
+        except ValueError: continue
+        t = e.get("type")
+        if t == "assistant":
+            for c in e["message"]["content"]:
+                if c["type"] == "tool_use":
+                    r["calls"] += 1
+                    r["own"] += c["name"].startswith("mcp__") or is_own(str(c["input"].get("command", "")))
+        elif t == "result": r["usd"], r["answer"] = e["total_cost_usd"], e.get("result", "")
+        elif t == "item.completed":
+            i = e["item"]
+            if i["type"] in ("command_execution", "mcp_tool_call"):
+                r["calls"] += 1
+                r["own"] += i["type"] == "mcp_tool_call" or is_own(i.get("command", ""))
+            if i["type"] == "agent_message": r["answer"] = i["text"]
+        elif t == "turn.completed":
+            u = e["usage"]
+            cached = u["cached_input_tokens"]
+            r["usd"] = ((u["input_tokens"] - cached) * CODEX_PRICE[0] + cached * CODEX_PRICE[1] + u["output_tokens"] * CODEX_PRICE[2]) / 1e6
+        elif t == "bench": r["seconds"], r["code"] = e["seconds"], e["code"]
+    # A key counts when the answer has the name, and its line give or take two. A name that the question
+    # gives need not be repeated.
+    _, question, keys = TASKS[p.name.split(".")[0]]
+    answer = r.pop("answer")
+    lines = {int(x) for x in re.findall(r"(?<![\d.])\d{1,5}(?!\d)", answer)}
+    r["right"] = round(sum((name in answer or name in question) and any(n + k in lines for k in range(-2, 3)) for name, n in keys) / len(keys), 3)
+    r["usd"] = round(r["usd"], 4)
+    return r
+
+
+def report(d, out):
+    runs = collections.defaultdict(list)
+    for p in sorted((d / "runs").glob("*.jsonl")):
+        task, agent, arm, _ = p.name.split(".", 3)
+        runs[agent, task, arm].append(load(p))
+    for agent in ("claude", "codex"):
+        for name, tasks in (("new", NEW), ("tuned", TUNED)):
+            have = [a for a in ARMS if any((agent, t, a) in runs for t in tasks)]
+            if not have: continue
+            print(f"\n{agent}, {name} questions: median cost, calls and seconds; mean share of the key places named")
+            total = {a: [0, 0, 0, []] for a in have}
+            for t in tasks:
+                for a in have:
+                    v = runs.get((agent, t, a))
+                    if not v: print(f"  {t:10}{a:10} -"); total[a][3].append(None); continue
+                    m = [st.median(x[k] for x in v) for k in ("usd", "calls", "seconds")] + [st.mean(x["right"] for x in v)]
+                    bad = sum(x["code"] != 0 for x in v)
+                    print(f"  {t:10}{a:10} n={len(v)} ${m[0]:.3f} {m[1]:4.0f} calls ({st.median(x['own'] for x in v):.0f} own) {m[2]:4.0f} s {m[3]:5.0%}{f' {bad} FAILED' if bad else ''}")
+                    for k in range(3): total[a][k] += m[k]
+                    total[a][3].append(m[3])
+            for a, (usd, calls, sec, right) in total.items():
+                if None in right: continue
+                print(f"  {'all':10}{a:10}     ${usd:.3f} {calls:4.0f} calls {sec:9.0f} s {st.mean(right):5.0%}")
+    if out:
+        rows = [{"agent": g, "task": t, "arm": a, "set": "new" if t in NEW else "tuned", "attempts": v} for (g, t, a), v in sorted(runs.items())]
+        timed = d / "index.json"
+        out.write_text(json.dumps({"index": json.loads(timed.read_text()) if timed.exists() else {}, "runs": rows}, indent=1) + "\n")
+
+
+def main(a):
+    if len(a) < 2 or a[0] not in ("setup", "index", "run", "report"): sys.exit(__doc__)
+    d = pathlib.Path(a[1]).resolve()
+    if a[0] == "setup": setup(d, a[2].split(","))
+    elif a[0] == "index": index(d, a[2].split(","))
+    elif a[0] == "report": report(d, pathlib.Path(a[2]) if len(a) > 2 else None)
+    else:
+        (d / "runs").mkdir(exist_ok=True)
+        jobs = [(d, g, arm, t, k) for k in range(1, int(a[5]) + 1) for t in a[4].split(",") for g in a[2].split(",") for arm in a[3].split(",")]
+        with ThreadPoolExecutor(int(a[6]) if len(a) > 6 else 4) as x: list(x.map(attempt, jobs))
+
+
+if __name__ == "__main__": main(sys.argv[1:])

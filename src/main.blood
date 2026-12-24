@@ -1,7 +1,7 @@
 /// The command line: reads arguments, syncs the index, runs one command, prints its answer.
 namespace bloodmap
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 priv const HELP: str = r#"bloodmap: structural codebase index for AI agents. Syncs itself on every call; no daemon.
 
