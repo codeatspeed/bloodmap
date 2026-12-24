@@ -445,30 +445,41 @@ priv fn sort_uses(mut v: Vec<Use>) {
 }
 
 /// The first `limit` uses of `name`, and how many there are. Edges are stored in path order, so this
-/// reads only what it returns; files indexed again since the last full build come after the others.
+/// reads little more than it returns; files indexed again since the last full build come last.
 priv fn first_uses(mut db: bsqlite.Database, name: str, limit: u64) -> (Vec<Use>, u64) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let r = db.query_params("SELECT src_file_id, line, edge_kind, src_sym FROM edges WHERE dst_name = ?1 LIMIT $limit", [bsqlite.OwnedVal.text(name)])?
-    let out: Vec<Use> = Vec.with_capacity(r.len())
-    let st = db.prepare("SELECT path FROM files WHERE id = ?1")?
-    let done = try step_uses(mut st, mut db, r, mut out)
-    finish_statement(move st, mut db)
-    if done is .Err(e) { fail e }
+    let out: Vec<Use> = []
+    let edges = db.prepare("SELECT src_file_id, line, edge_kind, src_sym FROM edges WHERE dst_name = ?1")?
+    let ready = try db.prepare("SELECT path FROM files WHERE id = ?1")
+    match ready {
+        .Ok(paths) => {
+            let r = try step_uses(mut edges, mut paths, mut db, name, limit, mut out)
+            finish_statement(move paths, mut db)
+            finish_statement(move edges, mut db)
+            if r is .Err(e) { fail e }
+        }
+        .Err(e) => { finish_statement(move edges, mut db); fail e }
+    }
+    let read = out.len()
     sort_uses(mut out)
-    let all = if r.len() < limit { r.len() } else { (first_int(db.query_params("SELECT count(*) FROM edges WHERE dst_name = ?1", [bsqlite.OwnedVal.text(name)])?) ?? 0).to_u64() }
+    out.truncate(limit)
+    let all = if read < limit { read } else { (first_int(db.query_params("SELECT count(*) FROM edges WHERE dst_name = ?1", [bsqlite.OwnedVal.text(name)])?) ?? 0).to_u64() }
     (out, all)
 }
 
-priv fn step_uses(mut st: bsqlite.Statement, mut db: bsqlite.Database, r: bsqlite.RowSet, mut out: Vec<Use>) needs { std.sys.Fs } fails { bsqlite.Error } {
+/// Reads whole files' uses until there are `limit`: within a file they are not in line order.
+priv fn step_uses(mut edges: bsqlite.Statement, mut paths: bsqlite.Statement, mut db: bsqlite.Database, name: str, limit: u64, mut out: Vec<Use>) needs { std.sys.Fs } fails { bsqlite.Error } {
     let (at, path): (i64, str) = (-1, "")
-    for i in 0..r.len() {
-        let id = int_at(r, i, 0)
+    edges.bind(1, bsqlite.OwnedVal.text(name))?
+    while edges.step(mut db)? is .Row {
+        let id = edges.column(0)?.as_i64() ?? 0
         if id != at {
+            if out.len() >= limit { return }
             at = id
-            st.bind(1, .Int(id))?
-            path = if st.step(mut db)? is .Row { value_text(st.column(0)?) } else { "" }
-            st.reset(mut db)?
+            paths.bind(1, .Int(id))?
+            path = if paths.step(mut db)? is .Row { value_text(paths.column(0)?) } else { "" }
+            paths.reset(mut db)?
         }
-        out.push(Use { path: path.clone(), line: int_at(r, i, 1), kind: text_at(r, i, 2), src: text_at(r, i, 3) })
+        out.push(Use { path: path.clone(), line: edges.column(1)?.as_i64() ?? 0, kind: value_text(edges.column(2)?), src: value_text(edges.column(3)?) })
     }
 }
 

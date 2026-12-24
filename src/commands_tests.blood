@@ -80,6 +80,13 @@ test "commands answer from a synced index" {
 
         assert ask(root, "refs", "openStore", PLAIN) == "packages/app/main.py:1 | from core import openStore\npackages/app/main.py:6 | store = openStore('x')\n"
         assert ask(root, "refs", "openStore", Options { limit: 1, ..PLAIN }) == "packages/app/main.py:1 | from core import openStore\n... 1 more\n"
+        // A limit keeps the first lines of a file, though its imports, calls and mentions are stored apart.
+        put(root, "packages/app/order.ts", "let a = onTick\nonTick()\nlet b = onTick\nonTick()\n")?
+        put(root, "packages/app/later.ts", "export function onTick() {}\nonTick()\n")?
+        assert ask(root, "refs", "onTick", Options { limit: 4, ..PLAIN })
+            == "packages/app/later.ts:2 | onTick()\npackages/app/order.ts:1 | let a = onTick\npackages/app/order.ts:2 | onTick()\npackages/app/order.ts:3 | let b = onTick\n... 1 more\n"
+        std.os.unlink("$root/packages/app/order.ts")?
+        std.os.unlink("$root/packages/app/later.ts")?
 
         let read = ask(root, "read", "store.ts:UserStore.save", PLAIN)
         assert read == "import { log } from './log'\nimport {\n  Clock,\n} from './clock'\n--- packages/core/src/store.ts:9-12\n  save(name: string): boolean {\n    log(name)\n    return true\n  }\n"
