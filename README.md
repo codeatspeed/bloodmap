@@ -23,7 +23,7 @@ src/router/linear-router/router.test.ts:1 | import { UnsupportedPathError } from
 ... 47 more
 ```
 
-**[See it at work](https://codeatspeed.github.io/bloodmap/)**
+**[Website](https://codeatspeed.github.io/bloodmap/)** · **[Playground](https://codeatspeed.github.io/bloodmap/playground/)** · **[Guide](docs/guide.md)** · **[Benchmarks](BENCHMARKS.md)**
 
 ## Install
 

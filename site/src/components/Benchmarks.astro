@@ -1,13 +1,9 @@
 ---
-// Real repositories, as bench/run.sh measured them.
-type Result = { name: string; origin: string; files: number; lines: number; cold_ms: number; rss_mb: number; edit_ms: number; refs_ms: number; refs_answer_ms: number };
-const all = Object.values(import.meta.glob<Result>("../../../bench/results/*.json", { eager: true, import: "default" }));
+// The first index and a later command, for every repository, by size.
+import { count, ms, results as rows, type Result } from "../data/results";
+const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
 const label = (r: Result) => (r.name === "llvm-project" ? "llvm" : r.name);
-const rows = [...all].sort((a, b) => a.lines - b.lines);
 const big = rows.at(-1)!;
-const ms = (x: number) => (x >= 1000 ? `${(x / 1000).toFixed(x >= 9950 ? 0 : 1)} s` : `${x < 9.95 ? x.toFixed(1) : Math.round(x)} ms`);
-const count = (x: number) => (x >= 1e6 ? `${(x / 1e6).toFixed(1)}M` : x >= 1e5 ? `${Math.round(x / 1e3)}k` : x.toLocaleString("en-US"));
-const mem = (x: number) => (x >= 1000 ? `${(x / 1000).toFixed(1)} GB` : `${Math.round(x)} MB`);
 
 const W = 1100, H = 470, L = 62, R = 96, T = 24, B = 48;
 const lo = Math.log10(rows[0].lines * 0.75), hi = Math.log10(big.lines * 1.12), top = 5, low = 1;
@@ -42,22 +38,8 @@ const named = new Set(["vite", "django", "vscode", "linux", "llvm-project"]);
       </svg>
     </div>
   </figure>
-  <div class="scroll" tabindex="0" role="region" aria-label="Results table">
-    <table>
-      <thead><tr><th>Repository</th><th>Files</th><th>Lines</th><th>First index</th><th>Peak memory</th><th>After editing 3 files</th><th>Whole refs command</th><th>Answer alone</th></tr></thead>
-      <tbody>
-        {rows.map((r) => (
-          <tr><th scope="row"><a href={`https://github.com/${r.origin}`}>{r.origin}</a></th>
-            <td>{count(r.files)}</td><td>{count(r.lines)}</td><td>{ms(r.cold_ms)}</td><td>{mem(r.rss_mb)}</td><td>{ms(r.edit_ms)}</td><td>{ms(r.refs_ms)}</td><td>{ms(r.refs_answer_ms)}</td></tr>
-        ))}
-      </tbody>
-    </table>
-  </div>
-  <p class="note">
-    Measured on a shared, noisy 6-CPU VPS with files already in memory. Every command checks each file for changes before it
-    answers, and that check is most of the wait. The goal was to re-index home-assistant within 15 ms; it takes longer than that.
-    <a href="https://github.com/codeatspeed/bloodmap/blob/main/BENCHMARKS.md">Method, misses and accuracy</a>
-  </p>
+  <p class="more">Checking every file for changes is most of a later command. bloodmap misses some of its speed targets because of it.
+    <a href={`${base}benchmarks/`}>See every result and how to repeat it</a></p>
 </section>
 
 <style>
@@ -71,13 +53,5 @@ const named = new Set(["vite", "django", "vscode", "linux", "llvm-project"]);
   .pair { stroke: rgb(var(--vessel) / 0.22); stroke-width: 1.5; }
   .cold { fill: var(--ink); }
   .refs { fill: var(--blood); }
-  table { width: 100%; min-width: 56rem; border-collapse: collapse; font-size: 0.95rem; font-variant-numeric: tabular-nums; }
-  th, td { padding: 0.6rem 0 0.6rem 1.2rem; text-align: right; font-weight: 400; border-bottom: 1px solid var(--edge); white-space: nowrap; }
-  th:first-child { padding-left: 0; text-align: left; }
-  thead th { color: var(--soft); font-size: 0.88rem; border-color: var(--ink); vertical-align: bottom; }
-  tbody th { font-weight: 600; }
-  tbody th a { text-decoration: none; }
-  tbody th a:hover { text-decoration: underline; }
-  td:nth-child(7) { color: var(--blood); font-weight: 620; }
-  .note { max-width: 46rem; margin-top: 1.5rem; font-size: 0.95rem; color: var(--soft); }
+  .more { max-width: 40rem; }
 </style>

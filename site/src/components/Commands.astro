@@ -1,0 +1,79 @@
+---
+// Pick a command, switch its options, and see what it really printed.
+import guide from "../data/guide.json";
+import repo from "../data/repo.json";
+const say: Record<string, string> = {
+  map: "The signatures the rest of the code depends on most.", sym: "Find a definition by its name, or by some of its letters.",
+  read: "One definition, and the imports of its file.", refs: "Each line that imports, calls or mentions a name.",
+  "diff-ctx": "What your uncommitted change touches, and who uses that.",
+};
+---
+<section class="wrap" id="try">
+  <div class="tabs" role="group" aria-label="Commands">
+    {guide.map((g, i) => <button type="button" data-command={i} aria-pressed={String(i === 3)}>{g.cmd[0]}</button>)}
+  </div>
+  <div class="cols">
+    <div class="side">
+      {guide.map((g, i) => (
+        <fieldset data-flags={i} hidden={i !== 3}>
+          <legend>{say[g.cmd[0]]}</legend>
+          {g.flags.map(([flag, what], k) => <label><input type="checkbox" value={k} /><span><code>{flag}</code>{what}</span></label>)}
+        </fieldset>
+      ))}
+      <p class="cost"><b></b> tokens of output</p>
+    </div>
+    <div class="cell">
+      <p class="line"><span class="loc">$ bloodmap</span> <span class="typed"></span></p>
+      <pre tabindex="0" aria-label="Output"></pre>
+    </div>
+  </div>
+  <p class="note">Recorded on <a href="https://github.com/honojs/hono">honojs/hono</a> at {repo.commit}, not run in your browser. Tokens are estimated at four bytes each.</p>
+</section>
+
+<style>
+  section { padding-bottom: 0 !important; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 0.2rem 1.6rem; border-bottom: 1px solid var(--ink); }
+  .tabs button { padding: 0.35rem 0 0.5rem; margin-bottom: -1px; background: none; border: 0; border-bottom: 4px solid transparent; font-size: clamp(1.6rem, 3vw, 2.5rem); font-weight: 740; font-stretch: 68%; line-height: 1; color: var(--soft); cursor: pointer; }
+  .tabs button:hover { color: var(--ink); }
+  .tabs button[aria-pressed="true"] { color: var(--blood); border-color: var(--blood); }
+  .cols { display: grid; grid-template-columns: minmax(0, 19rem) minmax(0, 1fr); gap: 1.5rem clamp(1.5rem, 4vw, 4rem); margin-top: 1.8rem; }
+  fieldset { margin: 0; padding: 0; border: 0; }
+  legend { padding: 0 0 1rem; font-size: 1.12rem; line-height: 1.4; }
+  label { display: flex; gap: 0.8rem; padding: 0.75rem 0; border-top: 1px solid var(--edge); cursor: pointer; color: var(--soft); font-size: 0.96rem; line-height: 1.4; }
+  label:hover code { color: var(--blood); }
+  label code { display: block; margin-bottom: 0.15rem; color: var(--ink); font-size: 0.92rem; }
+  input { flex: none; width: 1.05rem; height: 1.05rem; margin: 0.15rem 0 0; accent-color: var(--blood); }
+  .cost { margin-top: 1.2rem; color: var(--soft); }
+  .cost b { display: block; font-size: 3.2rem; font-weight: 740; font-stretch: 68%; line-height: 1; color: var(--blood); }
+  .line { padding: 0.85rem 1.15rem; border-bottom: 1px solid #ffffff1c; font: 0.875rem/1.5 var(--mono); }
+  .typed { color: var(--cell-blood); }
+  .cell pre { height: 27rem; overflow: auto; }
+  .cell pre.json { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .note { margin-top: 1rem; font-size: 0.9rem; color: var(--soft); }
+  @media (max-width: 54rem) { .cols { grid-template-columns: minmax(0, 1fr); } .cell pre { height: 21rem; } }
+</style>
+
+<script>
+  import guide from "../data/guide.json";
+  import { print } from "../scripts/output";
+  const at = document.querySelector("#try")!, out = at.querySelector("pre")!, typed = at.querySelector(".typed")!, cost = at.querySelector(".cost b")!;
+  const tabs = [...at.querySelectorAll<HTMLButtonElement>("[data-command]")], sets = [...at.querySelectorAll<HTMLFieldSetElement>("fieldset")];
+  let now = 3;
+  function show() {
+    const g = guide[now], boxes = [...sets[now].querySelectorAll("input")];
+    const bits = boxes.reduce((n, b, k) => n | (b.checked ? 1 << k : 0), 0), o = g.out[bits], json = boxes.some((b, k) => b.checked && g.flags[k][0] === "--json");
+    typed.textContent = [...g.cmd, ...g.flags.filter((_, k) => bits >> k & 1).map(([f]) => f)].join(" ");
+    out.classList.toggle("json", json);
+    print(out, [...o.lines, ...(o.more ? [`(${o.more} more lines, cut for this page)`] : [])], g.cmd[1]?.split(".").pop());
+    cost.textContent = o.tokens.toLocaleString("en-US");
+  }
+  tabs.forEach((t, i) => t.addEventListener("click", () => {
+    now = i;
+    tabs.forEach((x, k) => x.setAttribute("aria-pressed", String(k === i)));
+    sets.forEach((x, k) => { x.hidden = k !== i; });
+    show();
+  }));
+  sets.forEach((x) => x.addEventListener("change", show));
+  // A reloaded page keeps its boxes ticked.
+  show();
+</script>

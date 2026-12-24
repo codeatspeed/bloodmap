@@ -3,7 +3,7 @@ name: Site
 on:
   push:
     branches: [main]
-    paths: [site/**, bench/results/**, .github/workflows/site.yml]
+    paths: [site/**, bench/results/**, bench/README.md, BENCHMARKS.md, docs/guide.md, .github/workflows/site.yml]
   workflow_dispatch:
 
 permissions:
