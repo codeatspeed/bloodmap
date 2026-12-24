@@ -56,8 +56,10 @@ for t in ${*:-linux-x64 linux-arm64 darwin-arm64 darwin-x64}; do
     darwin-x64)
       # `blood build` cannot link this target; see REPRO.md.
       blood build --release --target x86_64-apple-darwin --emit ir -o ir
-      # `--emit ir` ignores `--opt z`, so ask for small code in the IR itself.
-      find ir -name '*.ll' -exec sed -i.orig \
+      # `--emit ir` ignores `--opt z`, so ask for small code in the IR itself. And on Intel Macs, plain
+      # `fstat` and its kin are kept for old programs and fill in another struct: name the current ones.
+      find ir -name '*.ll' -exec sed -E -i.orig \
+        -e 's/@(stat|lstat|fstat|fstatat)\(/@"\\01_\1$INODE64"(/g' \
         -e '/^define/s/ align 64/ align 16/' \
         -e '/^attributes/{/cold/!s/nounwind/nounwind minsize optsize/;}' {} +
       find ir -name '*.ll' -print | xargs -P "$(getconf _NPROCESSORS_ONLN)" -I{} \
