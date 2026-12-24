@@ -116,6 +116,27 @@ priv struct Btree { index: bool, levels: Vec<Level>, cell: std.bytes.Bytes, sink
 /// Pages are handed to a tree in runs of `run`, so that trees can grow side by side.
 priv struct Dest { fd: std.os.Fd, next: std.sync.Atomic<u32>, run: u32 }
 
+/// The page at 1 GiB. SQLite locks bytes in it, so it must never hold data, or be on the free list.
+priv const LOCK_PAGE: u32 = 262_145
+
+/// Whether the run of pages from `first` includes `LOCK_PAGE`.
+priv fn has_lock_page(first: u32, run: u32) -> bool { first <= LOCK_PAGE && LOCK_PAGE - first < run }
+
+/// The first page of a fresh run.
+pub fn claim_run(next: std.sync.Atomic<u32>, run: u32) -> u32 {
+    let first = next.fetch_add(run, .Relaxed)
+    if has_lock_page(first, run) { next.fetch_add(run, .Relaxed) } else { first }
+}
+
+/// The usable pages of the run that `claim_run` passed over, once `next` is beyond it.
+pub fn passed_over(next: u32, run: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if next <= LOCK_PAGE { return out }
+    let first = LOCK_PAGE - (LOCK_PAGE - 2) % run
+    for p in first..first + run { if p != LOCK_PAGE { out.push(p) } }
+    out
+}
+
 priv fn Btree.new(index: bool, run: u32) -> Btree {
     Btree {
         index, levels: [Level { cells: std.bytes.Bytes.with_capacity(PAGE), offs: [] }], cell: std.bytes.Bytes.with_capacity(PAGE),
@@ -137,7 +158,7 @@ priv fn pwrite_all(fd: std.os.Fd, d: [u8], at: u64) needs { std.os.Libc } fails 
 priv fn Sink.page(mut s: Sink, to: Dest, lv: Level, n: u64, kind: u8, right: u32) -> u32 needs { std.os.Libc } fails { std.os.Errno } {
     if s.used == to.run {
         if s.buf.len() > 0 { s.flush(to)? }
-        s.first = to.next.fetch_add(to.run, .Relaxed)
+        s.first = claim_run(to.next, to.run)
         s.used = 0
     }
     let id = s.first + s.used
@@ -341,6 +362,27 @@ priv fn order_symbols(m: Model) -> Vec<SymAt> {
     out
 }
 
+/// One file's edges: `from..to` in a unit's.
+@derive(Copy)
+priv struct EdgeRun { unit: u32, from: u32, to: u32 }
+
+/// Every file's edges in path order, which is the order they are stored in. Within one name the index
+/// keeps that order, so `refs` can stop at its limit without sorting.
+priv fn edge_runs(m: Model) -> Vec<EdgeRun> {
+    let runs: Vec<EdgeRun> = Vec.filled(m.tree.files.len(), EdgeRun { unit: 0, from: 0, to: 0 })
+    for u in 0..m.units.len() {
+        let edges = m.units[u].edges
+        let from: u64 = 0
+        while from < edges.len() {
+            let to = from + 1
+            while to < edges.len() && edges[to].file == edges[from].file { to += 1 }
+            runs[edges[from].file.to_u64()] = EdgeRun { unit: u.to_u32(), from: from.to_u32(), to: to.to_u32() }
+            from = to
+        }
+    }
+    runs
+}
+
 priv fn Model.sym(m: Model, a: SymAt) -> Sym { m.units[a.unit.to_u64()].syms[a.at.to_u64()] }
 
 priv fn build(which: u64, m: Model, order: NameOrder, syms: Vec<SymAt>, to: Dest) -> Built needs { std.os.Libc } fails { std.os.Errno } {
@@ -383,19 +425,18 @@ priv fn build(which: u64, m: Model, order: NameOrder, syms: Vec<SymAt>, to: Dest
         }
         3 => {
             let id: u64 = 0
-            for u in 0..m.units.len() {
-                for k in 0..m.units[u].edges.len() {
-                    let e = m.units[u].edges[k]
-                    r.clear()
-                    r.int(e.file.to_i64() + 1)
-                    if e.src == NONE { r.null() } else { r.text(m.names.text(m.units[u].syms[e.src.to_u64()].name)) }
-                    r.text(m.names.text(e.dst))
-                    r.text(e.kind.name())
-                    r.int(e.line.to_i64())
-                    id += 1
-                    t.row(to, id, r)?
-                }
-            }
+            for run in edge_runs(m) { for k in run.from..run.to {
+                let unit = m.units[run.unit.to_u64()]
+                let e = unit.edges[k.to_u64()]
+                r.clear()
+                r.int(e.file.to_i64() + 1)
+                if e.src == NONE { r.null() } else { r.text(m.names.text(unit.syms[e.src.to_u64()].name)) }
+                r.text(m.names.text(e.dst))
+                r.text(e.kind.name())
+                r.int(e.line.to_i64())
+                id += 1
+                t.row(to, id, r)?
+            } }
         }
         4 => {
             let by: Vec<u32> = Vec.with_capacity(m.roots.len())
@@ -431,9 +472,10 @@ priv fn build(which: u64, m: Model, order: NameOrder, syms: Vec<SymAt>, to: Dest
             let keys: Vec<u32> = Vec.with_capacity(if which == 5 || which == 6 { m.sym_count() } else { m.edge_count() })
             if which == 5 { for a in syms { keys.push(order.place[m.sym(a).name.to_u64()]) } }
             else if which == 6 { for a in syms { keys.push(m.sym(a).file) } }
-            else { for u in 0..m.units.len() {
-                if which == 8 { for k in 0..m.units[u].edges.len() { keys.push(order.place[m.units[u].edges[k].dst.to_u64()]) } }
-                else { for k in 0..m.units[u].edges.len() { keys.push(m.units[u].edges[k].file) } }
+            else { for run in edge_runs(m) {
+                let edges = m.units[run.unit.to_u64()].edges
+                if which == 8 { for k in run.from..run.to { keys.push(order.place[edges[k.to_u64()].dst.to_u64()]) } }
+                else { for k in run.from..run.to { keys.push(edges[k.to_u64()].file) } }
             } }
             let items = bucket(keys, if by_name { m.names.len() } else { m.tree.files.len() })
             for j in 0..items.len() {
@@ -486,6 +528,7 @@ priv fn write_trees(m: Model, to: Dest, workers: u64) needs { std.os.Libc, std.t
         roots[b.which] = b.root
         for p in 0..b.spares { spare.push(b.spare + p) }
     } }
+    for p in passed_over(to.next.load(.Relaxed), to.run) { spare.push(p) }
     write_free_list(to.fd, spare)?
     write_first_page(to.fd, roots, to.next.load(.Relaxed) - 1, spare)?
 }

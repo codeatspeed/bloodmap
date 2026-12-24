@@ -1,0 +1,17 @@
+namespace bloodmap
+
+test "no tree gets the page SQLite locks" {
+    for run in [1u32, 16] {
+        let next = std.sync.Atomic.new<u32>(262_145 - (262_145 - 2) % run - run)
+        let before = claim_run(next, run)
+        assert before + run <= 262_145
+        let after = claim_run(next, run)
+        assert after > 262_145
+        // Every page in between is either skipped for good or free.
+        let free = passed_over(next.load(.Relaxed), run)
+        assert free.len() == run.to_u64() - 1
+        for p in free { assert p >= before + run && p < after && p != 262_145 }
+        let _ = std.sync.Atomic.into_inner<u32>(move next)
+    }
+    assert passed_over(1000, 16).len() == 0
+}
