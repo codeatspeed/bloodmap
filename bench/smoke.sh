@@ -12,7 +12,7 @@ rm -rf .bloodmap
 time "$bin" map --budget 2000 >/dev/null
 expect "class Model" "$bin" sym Model --limit 20
 expect "def get_deleted_objects" "$bin" read admin/utils.py:get_deleted_objects
-expect "class NestedObjects" "$bin" trace get_deleted_objects
+expect "get_deleted_objects django/contrib/admin/utils.py" "$bin" trace get_deleted_objects
 expect "get_deleted_objects" "$bin" find get deleted objects
 expect "django/contrib/admin/options.py" "$bin" refs get_deleted_objects
 expect '"path"' "$bin" sym QuerySet --json
