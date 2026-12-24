@@ -6,6 +6,7 @@ bloodmap is not on npm yet. Build it with [Blood](https://github.com/anomalyco/b
 
 ```sh
 git clone https://github.com/codeatspeed/bloodmap && cd bloodmap
+blood pkg fetch
 blood build --release -o bloodmap
 ```
 
@@ -126,5 +127,5 @@ Read it, don't write to it. The directory ignores itself in git, and deleting it
 - bloodmap is written in Blood, a language in pre-alpha. Expect rough edges.
 - Ranks are recomputed on a full build, which happens by itself after about a tenth of the files have
   changed. Until then, new symbols rank last.
-- Linux on x64 and arm64 is supported. For macOS, see
-  [PLATFORM_SUPPORT.md](../PLATFORM_SUPPORT.md). On Windows, use WSL.
+- It runs on Linux (x64 and arm64) and on Apple silicon Macs with macOS 15 or later. The Intel Mac build has
+  never been run. On Windows, use WSL. [PLATFORM_SUPPORT.md](../PLATFORM_SUPPORT.md) has the details.

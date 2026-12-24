@@ -12,7 +12,8 @@ const repo = "https://github.com/codeatspeed/bloodmap";
       </p>
       <div class="cell">
         <pre tabindex="0" aria-label="Install commands"><span class="loc">$</span> git clone {repo}
-<span class="loc">$</span> cd bloodmap && blood build --release -o bloodmap
+<span class="loc">$</span> cd bloodmap && blood pkg fetch
+<span class="loc">$</span> blood build --release -o bloodmap
 <span class="loc">$</span> cd ../your-project
 <span class="loc">$</span> ../bloodmap/bloodmap map
 <span class="loc">$</span> ../bloodmap/bloodmap init --agent</pre>
@@ -27,7 +28,7 @@ const repo = "https://github.com/codeatspeed/bloodmap";
         <li><strong>It is new.</strong> Blood itself is pre-alpha, and bloodmap is experimental.</li>
         <li><strong>References match names, not types.</strong> <code>refs save</code> lists every <code>save</code>, whichever class it belongs to.</li>
         <li><strong>Best in six languages.</strong> TypeScript, JavaScript, Python, Go, Rust and Blood. C, C++, C# and Java get a simpler version.</li>
-        <li><strong>Linux first.</strong> The macOS builds have not been run on a Mac yet. On Windows, use WSL.</li>
+        <li><strong>Linux and Apple silicon.</strong> Macs need macOS 15 or later. The Intel build has never been run. On Windows, use WSL.</li>
       </ul>
     </div>
   </div>
