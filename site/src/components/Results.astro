@@ -1,0 +1,81 @@
+---
+// Every measurement of one kind, side by side, for all repositories.
+import { count, mb, ms, results, type Result } from "../data/results";
+type Key = keyof Result;
+interface Metric { id: string; name: string; key: Key; answer?: Key; unit: "ms" | "mb"; say: string }
+const whole = (c: string) => `The whole ${c} command, from start to exit. The red line is the answer. The rest is starting, checking every file for changes and stopping.`;
+const metrics: Metric[] = [
+  { id: "cold", name: "First index", key: "cold_ms", unit: "ms", say: "From nothing to a finished index and a map of it. Median of three runs." },
+  { id: "edit", name: "After an edit", key: "edit_ms", unit: "ms", say: "Three source files edited, then a map. Mean of three runs." },
+  { id: "refs", name: "refs", key: "refs_ms", answer: "refs_answer_ms", unit: "ms", say: whole("refs") },
+  { id: "sym", name: "sym", key: "sym_ms", answer: "sym_answer_ms", unit: "ms", say: whole("sym") },
+  { id: "read", name: "read", key: "read_ms", answer: "read_answer_ms", unit: "ms", say: whole("read") },
+  { id: "map", name: "map", key: "map_ms", answer: "map_answer_ms", unit: "ms", say: whole("map") },
+  { id: "memory", name: "Peak memory", key: "rss_mb", unit: "mb", say: "The most memory used while building the first index." },
+  { id: "disk", name: "Index size", key: "db_mb", unit: "mb", say: "The size of index.db after the first index." },
+];
+const sets = metrics.map((m) => {
+  const most = Math.max(...results.map((r) => r[m.key] as number)), show = m.unit === "ms" ? ms : mb;
+  return { id: m.id, name: m.name, say: m.say, bars: results.map((r) => ({
+    whole: ((r[m.key] as number) / most) * 100, part: m.answer ? ((r[m.answer] as number) / most) * 100 : null,
+    text: show(r[m.key] as number), sub: m.answer ? `${ms(r[m.answer] as number)} of it the answer` : "",
+  })) };
+});
+const first = sets[0];
+---
+<section class="wrap" id="results">
+  <div class="pick" role="group" aria-label="What to compare">
+    {sets.map((s, i) => <button type="button" data-set={i} aria-pressed={String(i === 0)}>{s.name}</button>)}
+  </div>
+  <p class="say" aria-live="polite">{first.say}</p>
+  <ol>
+    {results.map((r, i) => (
+      <li>
+        <i class="whole" style={`width:${first.bars[i].whole}%`}></i><i class="part" style="width:0"></i>
+        <a href={`https://github.com/${r.origin}`}>{r.origin}</a>
+        <span class="size">{count(r.lines)} lines</span>
+        <b>{first.bars[i].text}</b>
+        <span class="sub"></span>
+      </li>
+    ))}
+  </ol>
+  <p class="note">Smallest repository first. Bars of one kind share one scale. These are recorded results: nothing is measured on your computer.</p>
+  <script type="application/json" set:html={JSON.stringify(sets)} />
+</section>
+
+<style>
+  section { padding-bottom: 0 !important; }
+  .pick { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+  .pick button { padding: 0.45rem 0.95rem; background: none; border: 1px solid var(--edge); border-radius: 2px; cursor: pointer; }
+  .pick button:hover { border-color: var(--ink); }
+  .pick button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--film); }
+  .say { min-height: 3.1em; max-width: 44rem; margin: 1.2rem 0 1rem; color: var(--soft); }
+  ol { margin: 0; padding: 0; list-style: none; }
+  li { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 1rem; min-height: 4rem; padding: 0.55rem 0.9rem; border-top: 1px solid var(--edge); isolation: isolate; }
+  li:last-child { border-bottom: 1px solid var(--edge); }
+  i { position: absolute; z-index: -1; inset: 0 auto 0 0; transition: width 0.55s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  .whole { background: rgb(var(--vessel) / 0.15); }
+  .part { top: auto; height: 7px; background: var(--blood); }
+  a { font-size: 1.3rem; font-weight: 680; font-stretch: 80%; text-decoration: none; justify-self: start; overflow-wrap: anywhere; }
+  a:hover { text-decoration: underline; color: var(--ink); }
+  .size { grid-row: 2; font-size: 0.88rem; color: var(--soft); }
+  b { grid-column: 2; grid-row: 1; justify-self: end; font-size: 1.7rem; font-weight: 740; font-stretch: 72%; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .sub { grid-column: 2; grid-row: 2; justify-self: end; font-size: 0.88rem; color: var(--soft); }
+  .note { margin-top: 1rem; font-size: 0.92rem; color: var(--soft); }
+  @media (prefers-reduced-motion: reduce) { i { transition: none; } }
+</style>
+
+<script>
+  interface Set { id: string; say: string; bars: { whole: number; part: number | null; text: string; sub: string }[] }
+  const at = document.querySelector("#results")!, sets: Set[] = JSON.parse(at.querySelector("script")!.textContent!);
+  const buttons = [...at.querySelectorAll<HTMLButtonElement>("[data-set]")], rows = [...at.querySelectorAll("li")], say = at.querySelector(".say")!;
+  buttons.forEach((b, k) => b.addEventListener("click", () => {
+    buttons.forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    say.textContent = sets[k].say;
+    sets[k].bars.forEach((bar, i) => {
+      const [whole, part] = rows[i].querySelectorAll("i");
+      whole.style.width = `${bar.whole}%`; part.style.width = `${bar.part ?? 0}%`;
+      rows[i].querySelector("b")!.textContent = bar.text; rows[i].querySelector(".sub")!.textContent = bar.sub;
+    });
+  }));
+</script>

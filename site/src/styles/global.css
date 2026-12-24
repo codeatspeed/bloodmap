@@ -68,5 +68,7 @@ section.wrap { padding-block: clamp(3.5rem, 7vw, 6.5rem); }
 .cell pre { margin: 0; padding: 1rem 1.15rem 1.15rem; overflow-x: auto; font-size: 0.8125rem; line-height: 1.6; tab-size: 2; }
 .cell .loc { color: var(--cell-soft); }
 .cell .hit { color: var(--cell-blood); }
+.cell .go { padding: 0; border: 0; background: none; font: inherit; color: inherit; text-decoration: underline; text-decoration-color: #ffffff40; text-underline-offset: 0.25em; cursor: pointer; }
+.cell .go:hover { color: var(--cell-blood); text-decoration-color: currentColor; }
 
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
