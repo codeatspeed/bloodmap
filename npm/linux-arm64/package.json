@@ -2,6 +2,13 @@
   "name": "@bloodmap/linux-arm64",
   "version": "0.1.0",
   "description": "The bloodmap binary for Linux arm64.",
+  "license": "MIT",
+  "homepage": "https://codeatspeed.github.io/bloodmap/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/codeatspeed/bloodmap.git",
+    "directory": "npm/linux-arm64"
+  },
   "os": [
     "linux"
   ],

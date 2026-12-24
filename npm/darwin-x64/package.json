@@ -2,6 +2,13 @@
   "name": "@bloodmap/darwin-x64",
   "version": "0.1.0",
   "description": "The bloodmap binary for macOS on Intel.",
+  "license": "MIT",
+  "homepage": "https://codeatspeed.github.io/bloodmap/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/codeatspeed/bloodmap.git",
+    "directory": "npm/darwin-x64"
+  },
   "os": [
     "darwin"
   ],

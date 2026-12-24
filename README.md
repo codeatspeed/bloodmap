@@ -106,3 +106,7 @@ python3 bench/determinism.py <repo> ./bloodmap        # every rebuild gives the 
 scripts/build-release.sh                              # npm binaries for all four platforms
 node --test npm/shim.test.mjs
 ```
+
+## Licence
+
+[MIT](LICENSE)

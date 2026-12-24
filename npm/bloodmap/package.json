@@ -2,6 +2,13 @@
   "name": "bloodmap",
   "version": "0.1.0",
   "description": "Structural codebase index for AI agents: symbols, references and a ranked map, with no daemon.",
+  "license": "MIT",
+  "homepage": "https://codeatspeed.github.io/bloodmap/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/codeatspeed/bloodmap.git",
+    "directory": "npm/bloodmap"
+  },
   "bin": {
     "bloodmap": "bin/bloodmap.js"
   },
