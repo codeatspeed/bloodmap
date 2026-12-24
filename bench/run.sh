@@ -54,32 +54,46 @@ else
     awk '/Elapsed/ {n = split($NF, t, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + t[i]} /Maximum resident/ {m = $NF / 1000} END {print s * 1000, m}' "$tmp/time" >"$tmp/cost"
   }
 fi
-stats() { python3 -c 'import statistics as s, sys; x = [float(v) for v in sys.argv[2:]]; print(round(s.mean(x) if sys.argv[1] == "mean" else s.median(x), 1))' "$@"; }
+median() { python3 -c 'import statistics as s, sys; print(round(s.median(map(float, sys.argv[1:])), 1))' "$@"; }
+# How many MB the machine has read from disk so far. Not known on a Mac.
+disk() { if [ -r /proc/vmstat ]; then awk '$1 == "pgpgin" {printf "%d", $2 / 1024}' /proc/vmstat; else echo 0; fi; }
+# Reads every file of the repository until all of them are in memory, so that the disk is not what gets
+# measured. One pass is not enough on Linux when other files fill the cache: it drops what was read only once.
+warm() {
+  local before
+  for _ in 1 2 3 4 5 6 7 8; do
+    before=$(disk)
+    git ls-files -z | xargs -0 cat -- >/dev/null 2>&1 || true
+    [ $(($(disk) - before)) -gt 20 ] || break
+  done
+}
 die() { echo "FAILED: $*" >&2; exit 1; }
-# query <command ...>: the median of 5 runs, as whole-process ms and as the answer alone in ms.
+# query <command ...>: the median of 11 runs, as whole-process ms and as the answer alone in ms.
 query() {
   local walls=() answers=() i
-  for i in 1 2 3 4 5; do
+  for i in 1 2 3 4 5 6 7 8 9 10 11; do
     walls+=("$(wall "$bin" "$@")")
     answers+=("$("$bin" "$@" --time 2>&1 >/dev/null | sed -n 's/.*answer \([0-9]*\) us.*/\1/p' | awk '{print $1 / 1000}')")
   done
-  echo "$(stats median "${walls[@]}") $(stats median "${answers[@]}")"
+  echo "$(median "${walls[@]}") $(median "${answers[@]}")"
 }
 
 for repo in "$@"; do
   repo=$(realpath "$repo"); name=$(basename "$repo"); cd "$repo"
-  # Read every file once, so that the disk is not what gets measured.
-  git ls-files -z | xargs -0 cat -- >/dev/null 2>&1 || true
-
-  # Cold: no index at all. The median of 3 runs.
-  colds=() peaks=()
-  for _ in 1 2 3; do
+  # Cold: no index at all. The median of 5 runs.
+  warm
+  colds=() peaks=() from_disk=0
+  for _ in 1 2 3 4 5; do
     rm -rf .bloodmap
+    warm
+    before=$(disk)
     peak "$bin" map --budget 2000 >"$tmp/map" || die "$name: map"
+    from_disk=$((from_disk + $(disk) - before))
     read -r ms mb <"$tmp/cost"
     colds+=("$ms"); peaks+=("$mb")
   done
   [ -s "$tmp/map" ] || die "$name: empty map"
+  [ "$from_disk" -le 200 ] || echo "WARNING: $name: $from_disk MB came from disk during the cold runs" >&2
 
   python3 - "$repo" >"$tmp/facts" <<'PY'
 import os, re, sqlite3, sys
@@ -104,15 +118,13 @@ PY
   grep -q -- "$symbol" "$tmp/read" || die "$name: read $symbol returned something else"
 
   sleep 0.1; "$bin" index >/dev/null; "$bin" index >/dev/null
-  # Warm: `touch` three source files, then edit three, each averaged over 3 runs.
+  # Warm: `touch` three source files, then edit three. The two take turns, so that a busy moment on
+  # the machine does not fall on one of them alone. The median of 9 runs of each.
   touched=() edited=()
-  for k in 0 3 6; do
+  for k in 0 3 6 0 3 6 0 3 6; do
     three=("${sources[@]:k:3}")
     touch -- "${three[@]}"; sleep 0.05
     touched+=("$(wall "$bin" map --budget 2000)")
-  done
-  for k in 0 3 6; do
-    three=("${sources[@]:k:3}")
     for i in 0 1 2; do cp -- "${three[i]}" "$tmp/saved.$i"; printf '\n' >>"${three[i]}"; done
     sleep 0.05
     edited+=("$(wall "$bin" map --budget 2000)")
@@ -127,8 +139,8 @@ PY
 import json, sys
 json.dump({"name": "$name", "commit": "$(git rev-parse --short HEAD)", "origin": "$(git remote get-url origin | sed 's/.*github.com.//; s/\.git$//')",
   "files": $files, "symbols": $symbols, "edges": $edges, "lines": $lines, "db_mb": $db, "symbol": "$symbol",
-  "cold_ms": $(stats median "${colds[@]}"), "rss_mb": $(stats median "${peaks[@]}"),
-  "touch_ms": $(stats mean "${touched[@]}"), "edit_ms": $(stats mean "${edited[@]}"),
+  "cold_ms": $(median "${colds[@]}"), "rss_mb": $(median "${peaks[@]}"),
+  "touch_ms": $(median "${touched[@]}"), "edit_ms": $(median "${edited[@]}"),
   "map_ms": $map_wall, "sym_ms": $sym_wall, "refs_ms": $refs_wall, "read_ms": $read_wall,
   "map_answer_ms": $map_answer, "sym_answer_ms": $sym_answer, "refs_answer_ms": $refs_answer, "read_answer_ms": $read_answer}, open(sys.argv[1], "w"), indent=1)
 PY

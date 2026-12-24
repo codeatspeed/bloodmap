@@ -1,7 +1,7 @@
-// Turns the film into its negative and back, and remembers it.
+// Turns the film into its dark negative and back, and remembers it.
 const page = document.documentElement;
 for (const button of document.querySelectorAll<HTMLButtonElement>(".invert")) {
-  const say = () => button.setAttribute("aria-pressed", String(page.dataset.film === "negative"));
+  const say = () => { button.querySelector("span")!.textContent = page.dataset.film === "negative" ? "Light" : "Dark"; };
   say();
   button.addEventListener("click", () => {
     page.dataset.film = page.dataset.film === "negative" ? "positive" : "negative";

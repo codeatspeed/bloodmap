@@ -2,6 +2,7 @@
 // A recorded run of the commands an agent would use, in order.
 import session from "../data/session.json";
 import strip from "../data/strip.json";
+import { agents } from "../data/agents";
 const about: Record<string, [string, string]> = {
   map: ["Get the lay of the land", "The signatures the rest of the code depends on most, ranked and cut to the budget you give it."],
   sym: ["Find the symbol", "Fuzzy search over every definition, with exact line ranges and signatures."],
@@ -12,6 +13,7 @@ const about: Record<string, [string, string]> = {
 const total = session.reduce((n, s) => n + s.tokens, 0);
 const count = (x: number) => x.toLocaleString("en-US");
 const split = (line: string) => { const i = line.search(/ \| /); return i > 0 && /^[\w./-]+:\d/.test(line) ? [line.slice(0, i), line.slice(i)] : null; };
+const share = `${Math.round((total / strip.tokens) * 100)}%`;
 let sum = 0;
 const steps = session.map((s) => ({ ...s, sum: (sum += s.tokens), about: about[s.cmd[0]] }));
 ---
@@ -19,7 +21,7 @@ const steps = session.map((s) => ({ ...s, sum: (sum += s.tokens), about: about[s
   <h2>One change, five lookups</h2>
   <p class="lede">
     The task: make <code>c.redirect()</code> in hono reject an empty location. These are real commands and their
-    real output. All five together cost <strong>{count(total)} tokens</strong>, a quarter of opening
+    real output. All five together cost <strong>{count(total)} tokens</strong>, {share} of opening
     <code>{strip.path}</code> once.
   </p>
   <ol>
@@ -39,8 +41,14 @@ const steps = session.map((s) => ({ ...s, sum: (sum += s.tokens), about: about[s
       </li>
     ))}
   </ol>
-  <p class="end">Every command takes <code>--json</code>. <code>bloodmap init --agent</code> writes these five into your
-    <code>AGENTS.md</code> or <code>CLAUDE.md</code>, so your agent knows to reach for them.</p>
+  <div class="teach">
+    <div>
+      <h3>Teach them to your agent</h3>
+      <p><code>bloodmap init --agent</code> adds exactly this to your <code>AGENTS.md</code> or <code>CLAUDE.md</code>.
+        You can also paste it yourself, into <code>.cursorrules</code> for example.</p>
+    </div>
+    <div class="cell"><pre class="wrapped" data-copy tabindex="0" aria-label="Instructions for agents">{agents}</pre></div>
+  </div>
 </section>
 
 <style>
@@ -51,6 +59,9 @@ const steps = session.map((s) => ({ ...s, sum: (sum += s.tokens), about: about[s
   .meter { height: 5px; margin-top: 1.2rem; background: rgb(var(--vessel) / 0.16); }
   .meter i { display: block; height: 100%; background: var(--blood); }
   .why .sum { margin-top: 0.45rem; font-size: 0.88rem; }
-  .end { max-width: 40rem; margin-top: 3.5rem; }
-  @media (max-width: 52rem) { li { grid-template-columns: minmax(0, 1fr); } .why { position: static; } }
+  .teach { display: grid; grid-template-columns: minmax(0, 17rem) minmax(0, 1fr); gap: 1.4rem clamp(1.5rem, 4vw, 4rem); margin-top: clamp(3rem, 6vw, 5rem); padding-top: 2.4rem; border-top: 1px solid var(--edge); }
+  .teach p { margin-top: 0.5rem; color: var(--soft); font-size: 1rem; }
+  .teach > *, .teach pre { min-width: 0; }
+  .wrapped { white-space: pre-wrap; overflow-wrap: anywhere; }
+  @media (max-width: 52rem) { li, .teach { grid-template-columns: minmax(0, 1fr); } .why { position: static; } }
 </style>

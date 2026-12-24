@@ -9,10 +9,10 @@ const path = (on: boolean) => bars.filter((b) => b.on === on).map((b) => `M${b.x
 const count = (x: number) => x.toLocaleString("en-US");
 ---
 <section class="wrap" id="lines">
-  <h2>{strip.to - strip.from + 1} lines out of {n}</h2>
+  <h2>The other {n - (strip.to - strip.from + 1)} can wait</h2>
   <p class="lede">
-    Below is hono’s <code>{strip.path}</code>, one bar for each line. An agent changing
-    <code>c.redirect()</code> would normally open all of it. bloodmap returns the method in red and the file’s imports.
+    Below is hono’s <code>{strip.path}</code>, one bar for each line. To change
+    <code>c.redirect()</code>, an agent needs the lines in red. <code>bloodmap read</code> prints those and the file’s imports.
   </p>
   <figure>
     <svg viewBox={`0 0 ${n} ${tall}`} preserveAspectRatio="none" role="img" aria-label={`${n} bars, one per line of the file. Lines ${strip.from} to ${strip.to} are highlighted.`}>
@@ -22,10 +22,10 @@ const count = (x: number) => x.toLocaleString("en-US");
     <div class="mark" style={`--at:${((strip.from + strip.to) / 2 / n) * 100}%`}>lines {strip.from}–{strip.to}</div>
   </figure>
   <dl>
-    <div><dt>Reading the file</dt><dd>{count(strip.tokens)} <span>tokens</span></dd></div>
+    <div><dt>The whole file</dt><dd>{count(strip.tokens)} <span>tokens</span></dd></div>
     <div class="ours"><dt><code>bloodmap read Context.redirect</code></dt><dd>{count(read.tokens)} <span>tokens</span></dd></div>
   </dl>
-  <p class="note">Tokens are estimated at four bytes each.</p>
+  <p class="note">Counted with OpenAI’s o200k tokenizer. Claude’s counts differ a little.</p>
 </section>
 
 <style>

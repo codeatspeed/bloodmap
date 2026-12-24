@@ -1,4 +1,5 @@
 ---
+import Compare from "../components/Compare.astro";
 import Benchmarks from "../components/Benchmarks.astro";
 import Footer from "../components/Footer.astro";
 import Film from "../components/Film.astro";
@@ -7,13 +8,18 @@ import Session from "../components/Session.astro";
 import Strip from "../components/Strip.astro";
 import Page from "../layouts/Page.astro";
 ---
-<Page title="bloodmap: a map of your codebase for AI agents" description="bloodmap indexes the symbols in a codebase and everything that uses them, so an AI agent can read the lines it needs and skip the rest. One native binary, no daemon.">
+<Page title="bloodmap: a map of your codebase for AI agents" description="bloodmap indexes the symbols in a codebase and everything that uses them, so an AI agent can read the lines it needs and skip the rest. One native binary, no daemon, and nothing leaves your machine.">
   <Film />
   <main>
     <Strip />
     <Session />
+    <Compare />
     <Benchmarks />
     <Install />
   </main>
   <Footer big />
 </Page>
+
+<script>
+  import "../scripts/copy";
+</script>

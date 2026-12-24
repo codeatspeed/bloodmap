@@ -23,6 +23,10 @@ const { title, description, heading, parts } = Astro.props;
   <Footer />
 </Page>
 
+<script>
+  import "../scripts/copy";
+</script>
+
 <style>
   .open { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 1.6rem 3rem; padding-top: clamp(2.5rem, 6vw, 5rem); }
   h1 { max-width: 6.4em; font-size: clamp(3.1rem, 8.6vw, 7.4rem); line-height: 0.88; }
@@ -45,6 +49,7 @@ const { title, description, heading, parts } = Astro.props;
   .text :global(:is(th, td) code) { overflow-wrap: normal !important; white-space: nowrap; }
   .text :global(th code) { padding: 0 !important; background: none !important; }
   .text :global(th) { color: var(--soft); font-weight: 500; }
+  .text :global(td:first-child:not(:only-child)) { min-width: 9.5rem; }
   .text :global(thead:not(:has(th:not(:empty)))) { display: none; }
   @media (max-width: 54rem) { .text section { grid-template-columns: minmax(0, 1fr); } .text h2 { position: static; } }
 </style>

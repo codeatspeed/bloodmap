@@ -2,19 +2,34 @@
 // The hero: hono's files as a vessel tree, with recorded `refs` answers that light it up.
 import Header from "./Header.astro";
 import repo from "../data/repo.json";
+import { count, results, size, waited } from "../data/results";
+import session from "../data/session.json";
+import strip from "../data/strip.json";
 import tree from "../data/tree.json";
 const base = import.meta.env.BASE_URL.replace(/\/$/, "");
 const picks = ["HTTPException", "getCookie", "MiddlewareHandler", "JSXNode", "HonoRequest"];
+const read = session.find((s) => s.cmd[0] === "read")!.tokens.toLocaleString("en-US");
+const most = results.at(-1)!;
 ---
 <header class="hero" data-refs={`${base}/refs.json`}>
   <canvas role="img" aria-label={`The ${tree.length} connected source files of hono, drawn as branching vessels. Running a query highlights the files it reaches.`}></canvas>
   <Header />
 
   <div class="say">
-    <h1>Agents that know where everything is.</h1>
-    <p>bloodmap indexes the symbols in a codebase and everything that uses them. Your AI agent looks up
-      the fifteen lines it needs and leaves the other files closed.</p>
-    <div class="ways"><a class="main" href={`${base}/playground/`}>Open the playground</a><a href="#install">Install</a></div>
+    <h1>Read {strip.to - strip.from + 1} lines, not {strip.lines.length}.</h1>
+    <p>bloodmap is a code index for AI agents: one program, written in Blood, and a local SQLite file. An agent
+      can ask for one method ({read} tokens) instead of its whole file ({strip.tokens.toLocaleString("en-US")}).</p>
+    <p>No daemon, no vector database, and nothing leaves your machine.</p>
+    <div class="ways">
+      <a class="main" href="#install">Install</a>
+      <a href="https://github.com/codeatspeed/bloodmap">GitHub</a>
+      <a href={`${base}/playground/`}>Playground</a>
+    </div>
+    <dl>
+      <div><dt>A query, Vite to LLVM</dt><dd>{waited.least}–{waited.most} ms</dd></div>
+      <div><dt>To index {count(most.lines)} lines of {most.name === "llvm-project" ? "LLVM" : most.name}</dt><dd>{Math.round(most.cold_ms / 1000)} s</dd></div>
+      <div><dt>The binary</dt><dd>{size}</dd></div>
+    </dl>
   </div>
 
   <form class="ask cell" autocomplete="off">
@@ -48,7 +63,12 @@ const picks = ["HTTPException", "getCookie", "MiddlewareHandler", "JSXNode", "Ho
   .ways .main { background: var(--blood); border-color: var(--blood); color: #fff; }
   :global(:root[data-film="negative"]) .ways .main { color: #16060a; }
   .ways .main:hover { background: var(--ink); border-color: var(--ink); color: var(--film); }
-  .say p { margin-top: 1.5rem; max-width: 27rem; font-size: 1.125rem; line-height: 1.5; }
+  .say p { margin-top: 1.3rem; max-width: 28rem; font-size: 1.125rem; line-height: 1.5; }
+  .say p + p { margin-top: 0.6rem; }
+  dl { display: flex; flex-wrap: wrap; gap: 0.8rem 2rem; margin: 1.7rem 0 0; }
+  dl div { display: flex; flex-direction: column-reverse; }
+  dt { font-size: 0.85rem; line-height: 1.35; color: var(--soft); }
+  dd { margin: 0; font-size: 1.75rem; font-weight: 740; font-stretch: 70%; line-height: 1.1; }
 
   .ask { width: min(100%, 36rem); margin-top: 2rem; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; font-size: 0.875rem; box-shadow: 0 1.2rem 3rem rgb(0 0 0 / 0.22); }
   .ask label { padding: 0.95rem 0 0.95rem 1.15rem; font: 0.875rem var(--mono); }
@@ -57,7 +77,7 @@ const picks = ["HTTPException", "getCookie", "MiddlewareHandler", "JSXNode", "Ho
   .ask input:focus { outline: none; }
   .ask:focus-within { outline: 2px solid var(--blood); outline-offset: 3px; }
   .ask > button { margin-right: 0.7rem; padding: 0.4rem 0.9rem; border: 0; border-radius: 2px; background: var(--cell-blood); color: #16060a; font-weight: 620; cursor: pointer; }
-  .ask pre { grid-column: 1 / -1; padding-top: 0.2rem; font-size: 0.75rem; height: 11.2rem; overflow: auto; border-top: 1px solid #ffffff1c; padding-top: 0.8rem; }
+  .ask pre { grid-column: 1 / -1; padding-top: 0.2rem; font-size: 0.75rem; height: 8.1rem; overflow: auto; border-top: 1px solid #ffffff1c; padding-top: 0.8rem; }
   #found { grid-column: 1 / -1; padding: 0 1.15rem 0.75rem; color: var(--cell-soft); font-size: 0.85rem; }
   .picks { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0.2rem 1.1rem; padding: 0.7rem 1.15rem 0.85rem; border-top: 1px solid #ffffff1c; }
   .picks button { padding: 0.2rem 0; background: none; border: 0; border-bottom: 1px solid #ffffff44; font: 0.75rem var(--mono); cursor: pointer; }
@@ -65,9 +85,13 @@ const picks = ["HTTPException", "getCookie", "MiddlewareHandler", "JSXNode", "Ho
   .plate { max-width: 41rem; padding: 1rem 0 1.4rem; font-size: 0.85rem; line-height: 1.45; color: var(--soft); }
   .tip { position: absolute; top: 0; left: 0; padding: 0.3rem 0.55rem; background: var(--ink); color: var(--film); font: 0.72rem var(--mono); border-radius: 2px; pointer-events: none; white-space: nowrap; }
   @media (max-width: 56rem) {
-    canvas { top: 7.6rem; height: 16.5rem; }
-    .say { padding-top: 16.8rem; }
-    .hero { background: var(--film); }
+    /* The words first, and the picture under them. */
+    .hero { grid-template: repeat(5, auto) / minmax(0, 1fr); background: var(--film); }
+    .hero > :global(.top) { grid-row: 1; }
+    .say { grid-row: 2; }
+    canvas { position: static; grid-row: 3; height: 15rem; margin-top: 1.2rem; }
+    .ask { grid-row: 4; margin-top: 0.8rem; }
+    .plate { grid-row: 5; }
   }
 </style>
 

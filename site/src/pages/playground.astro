@@ -1,5 +1,6 @@
 ---
 // A whole window to explore three real indexes in. Everything in it was printed by bloodmap beforehand.
+import Invert from "../components/Invert.astro";
 import Logo from "../components/Logo.astro";
 import Page from "../layouts/Page.astro";
 const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
@@ -13,7 +14,12 @@ const commands = ["refs", "read", "sym", "map"];
       <nav aria-label="Repository">
         {repos.map(([id, name, lang]) => <button type="button" data-repo={id}>{name} <small>{lang}</small></button>)}
       </nav>
-      <button class="invert" type="button" aria-pressed="false" title="Show the film as a negative">Invert</button>
+      <div class="site">
+        <a href={`${base}guide/`}>Guide</a>
+        <a href={`${base}benchmarks/`}>Benchmarks</a>
+        <a href="https://github.com/codeatspeed/bloodmap">GitHub</a>
+        <Invert />
+      </div>
       <a class="get" href={`${base}#install`}>Install</a>
     </header>
     <p class="about" role="status">Loading the index…</p>
@@ -51,7 +57,9 @@ const commands = ["refs", "read", "sym", "map"];
   nav button:hover { border-color: var(--edge); }
   nav button[aria-pressed="true"] { background: var(--ink); color: var(--film); }
   nav small { font-size: 0.8rem; opacity: 0.72; }
-  .invert { padding: 0.3rem 0; border: 0; background: none; cursor: pointer; } .invert:hover { color: var(--blood); }
+  .site { display: flex; align-items: center; gap: 0.2rem 1.2rem; font-size: 0.95rem; }
+  .site a { padding-block: 0.3rem; text-decoration: none; border-bottom: 2px solid transparent; }
+  .site a:hover { border-color: var(--blood); color: var(--ink); }
   .get { flex: none; padding: 0.4rem 1rem; border-radius: 2px; background: var(--blood); color: #fff; font-weight: 600; text-decoration: none; }
   .get:hover { background: var(--ink); color: var(--film); }
   :global(:root[data-film="negative"]) .get:not(:hover) { color: #16060a; }
@@ -89,7 +97,7 @@ const commands = ["refs", "read", "sym", "map"];
   @media (max-width: 62rem) { .page { grid-template: auto auto minmax(0, 1fr) minmax(0, 1.15fr) / 13rem minmax(0, 1fr); } .cell { grid-column: 1 / -1; } }
   @media (max-width: 44rem) {
     .page { display: block; height: auto; overflow: visible; }
-    header { flex-wrap: wrap; } nav { order: 1; flex: 1 1 100%; margin: 0; } .invert { margin-left: auto; }
+    header { flex-wrap: wrap; } nav { order: 2; flex: 1 1 100%; margin: 0; } .get { margin-left: auto; } .site { order: 1; flex: 1 1 100%; justify-content: space-between; }
     nav small { display: none; }
     aside { border: 0; } ul { max-height: 11.5rem; border-block: 1px solid var(--edge); padding-block: 0.3rem; } ul :global(button) { padding-block: 0.45rem; }
     .film { height: 22rem; } pre { height: 24rem; }
@@ -97,7 +105,6 @@ const commands = ["refs", "read", "sym", "map"];
 </style>
 
 <script>
-  import "../scripts/invert";
   import playground from "../scripts/playground";
   playground(document.querySelector(".page")!);
 </script>

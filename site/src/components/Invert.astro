@@ -1,0 +1,18 @@
+---
+// Switches between the light film and the dark one. The word says what a click gives you.
+---
+<button class="invert" type="button">
+  <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.6" /><path d="M8 1.4a6.6 6.6 0 0 1 0 13.2z" /></svg><span>Dark</span>
+</button>
+
+<style>
+  button { display: inline-flex; align-items: center; gap: 0.4em; padding: 0.3rem 0; border: 0; background: none; cursor: pointer; }
+  button:hover { color: var(--blood); }
+  svg { width: 0.95em; height: 0.95em; }
+  circle { fill: none; stroke: currentColor; stroke-width: 1.4; }
+  path { fill: currentColor; }
+</style>
+
+<script>
+  import "../scripts/invert";
+</script>

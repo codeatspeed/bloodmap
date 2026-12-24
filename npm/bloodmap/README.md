@@ -14,8 +14,8 @@ npx bloodmap diff-ctx                # what changed since HEAD, and who depends 
 npx bloodmap init --agent            # teach your agents these commands
 ```
 
-`--json` works on every command. Linux (x64, arm64) and macOS 15 or later (Apple silicon; the Intel
-binary has never been run). On Windows, use WSL.
+`--json` works on every command. Linux (x64, arm64) and macOS 15 or later (Apple silicon
+and Intel). On Windows, use WSL.
 
 The index is kept in `.bloodmap/`, which ignores itself in git. `npx` and Node add start-up time to
 each call; for full speed, run the native binary from `node_modules/@bloodmap/<platform>/bin/`.

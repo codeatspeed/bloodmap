@@ -8,7 +8,7 @@
 A structural index of your codebase for AI coding agents. Instead of grepping and reading whole
 files, an agent asks for a ranked map, a symbol, its exact source, or everything that uses it.
 
-One native binary. No daemon, no server, no embeddings, no API keys. Every command first syncs the
+One native binary. No daemon, no server, no embeddings, no API keys, and nothing leaves your machine. Every command first syncs the
 index with what changed on disk, then answers.
 
 ```console
@@ -23,33 +23,17 @@ src/router/linear-router/router.test.ts:1 | import { UnsupportedPathError } from
 ... 47 more
 ```
 
-**[Website](https://codeatspeed.github.io/bloodmap/)** · **[Playground](https://codeatspeed.github.io/bloodmap/playground/)** · **[Guide](docs/guide.md)** · **[Benchmarks](BENCHMARKS.md)**
+**[Website](https://codeatspeed.github.io/bloodmap/)** · **[Playground](https://codeatspeed.github.io/bloodmap/playground/)** · **[Guide](docs/guide.md)** · **[How it works](docs/how-it-works.md)** · **[Benchmarks](BENCHMARKS.md)**
 
 ## Install
 
-It is not on npm yet. Build it with [Blood](https://github.com/anomalyco/blood) 0.0.20 and clang:
-
 ```sh
-git clone https://github.com/codeatspeed/bloodmap && cd bloodmap
-blood pkg fetch                      # once, for the libraries it uses
-blood build --release -o bloodmap
+curl -fsSL https://codeatspeed.github.io/bloodmap/install.sh | sh
 ```
 
-### On a Mac
-
-You need Apple silicon and macOS 15 or later. Install Apple's command line tools and Blood first:
-
-```sh
-xcode-select --install               # clang, if you don't have it
-curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-sh install.sh --version 0.0.20       # installs into ~/.blood
-export PATH="$HOME/.blood/bin:$PATH"
-```
-
-Then clone and build as above, and put the result on your `PATH`, for example with
-`sudo cp bloodmap /usr/local/bin/`. A binary you build yourself runs without any security prompt. One
-that you download in a browser is blocked, because it is not notarized by Apple; if you trust it, run
-`xattr -d com.apple.quarantine bloodmap` before you first start it.
+For Linux (x64 and arm64) and macOS 15 or later. [The script](site/public/install.sh) downloads one file from the
+[latest release](https://github.com/codeatspeed/bloodmap/releases/latest), compares its checksum, and puts it in
+`~/.local/bin`. It is not on npm yet.
 
 Then run `bloodmap init --agent` in your project to teach your agents the commands.
 
@@ -71,8 +55,8 @@ and 2 on an error.
 ## Languages
 
 TypeScript, JavaScript (with JSX), Python, Go, Rust and Blood get functions, classes, types and
-methods with exact line ranges, plus import, call and reference edges. C, C++, C# and Java get a
-simpler version of the same. Markdown headings and SQL definitions are indexed as symbols, and every
+methods with exact line ranges, plus import, call and reference edges. In C, C++, C# and Java it finds
+types and functions that have a body, but not macros, typedefs, fields, properties or prototypes. Markdown headings and SQL definitions are indexed as symbols, and every
 other text file by path, line count and size.
 
 Checked against the TypeScript compiler on hono, and Python's own parser on its standard library and
@@ -85,14 +69,18 @@ been measured against a reference parser. The counts are in [bench/README.md](be
 
 | Repository | Files | Lines | First index | After editing 3 files | A whole `refs` command | Of that, the answer | Peak memory |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| vitejs/vite | 2,971 | 178,372 | 160 ms | 90 ms | 41 ms | 3.2 ms | 17 MB |
-| django/django | 6,983 | 1,102,535 | 970 ms | 120 ms | 47 ms | 4.9 ms | 34 MB |
-| home-assistant/core | 31,887 | 7,537,645 | 3.87 s | 115 ms | 99 ms | 22 ms | 165 MB |
-| torvalds/linux | 97,978 | 45,172,379 | 24.93 s | 191 ms | 144 ms | 12 ms | 946 MB |
+| vitejs/vite | 2,971 | 178,372 | 290 ms | 61 ms | 48 ms | 2.4 ms | 17 MB |
+| django/django | 6,983 | 1,102,535 | 550 ms | 52 ms | 53 ms | 4.8 ms | 34 MB |
+| home-assistant/core | 31,887 | 7,537,645 | 2.82 s | 85 ms | 125 ms | 18 ms | 165 MB |
+| torvalds/linux | 98,046 | 45,214,850 | 27.62 s | 185 ms | 200 ms | 11 ms | 952 MB |
 
 Measured on a shared 6-CPU VPS running Linux. There are [figures for a Mac](BENCHMARKS.md#macos) too.
 Every command first checks each file for changes, which is most of its time in a large repository. The goal of re-indexing home-assistant within 15 ms is **not met**.
 [BENCHMARKS.md](BENCHMARKS.md) has all ten repositories, the method and the misses.
+
+**Does it make an agent cheaper?** Sometimes. We gave Claude Code five tasks with and without bloodmap. It cost 37%
+less on one, a big exploration of Cargo, and about the same or more on the other four.
+[See all five](BENCHMARKS.md#with-a-real-agent).
 
 ## What to know before relying on it
 
@@ -112,9 +100,7 @@ Every command first checks each file for changes, which is most of its time in a
 ## Platforms
 
 - **Linux** x64 and arm64, as static binaries.
-- **macOS on Apple silicon**, 15 or later. Tested on an M2 with macOS 27.0.1.
-- **macOS on Intel**: a binary can be built, but **it has never been run**. Blood itself does not run on
-  Intel Macs, so it has to be built on another machine.
+- **macOS 15 or later**, on Apple silicon and Intel. The Intel build is only checked on GitHub's test machines.
 - **Windows** is not supported; use WSL.
 
 Details are in [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md).
@@ -141,18 +127,22 @@ writes the database file directly instead, which is many times faster than inser
 
 ## Development
 
-Needs [Blood](https://github.com/anomalyco/blood) 0.0.20 and clang on `PATH`.
+Needs [Blood](https://github.com/anomalyco/blood) 0.0.20 and clang on `PATH`. On a Mac, `xcode-select --install`
+gives you clang.
 
 ```sh
+git clone https://github.com/codeatspeed/bloodmap && cd bloodmap
+blood pkg fetch                                       # once, for the libraries it uses
 blood check && blood test
 blood build --release -o bloodmap
 bench/run.sh ./bloodmap                               # speed and memory on six real repositories
 python3 bench/consistency.py ./bloodmap <generated>   # updates give the same index as a rebuild
 python3 bench/determinism.py <repo> ./bloodmap        # every rebuild gives the same answers
-scripts/build-release.sh                              # npm binaries for all four platforms
+scripts/build-release.sh                              # the binaries for all four platforms
+scripts/package-release.sh dist                       # the archives and checksums of a release
 node --test npm/shim.test.mjs
 ```
 
-## Licence
+## License
 
 [MIT](LICENSE)

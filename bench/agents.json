@@ -1,0 +1,148 @@
+{
+ "models": [
+  "claude-haiku-5-5",
+  "claude-sonnet-5-6"
+ ],
+ "tasks": {
+  "cargo-explore": {
+   "without": {
+    "runs": 3,
+    "usd": 0.272,
+    "calls": 14,
+    "bloodmap_calls": 0,
+    "seconds": 37.27,
+    "input_tokens": 224123,
+    "usd_each": [
+     0.24,
+     0.272,
+     0.278
+    ]
+   },
+   "with": {
+    "runs": 3,
+    "usd": 0.171,
+    "calls": 6,
+    "bloodmap_calls": 3,
+    "seconds": 30.828,
+    "input_tokens": 137703,
+    "usd_each": [
+     0.171,
+     0.171,
+     0.184
+    ]
+   }
+  },
+  "django-explore": {
+   "without": {
+    "runs": 3,
+    "usd": 0.159,
+    "calls": 9,
+    "bloodmap_calls": 0,
+    "seconds": 26.53,
+    "input_tokens": 106111,
+    "usd_each": [
+     0.158,
+     0.159,
+     0.169
+    ]
+   },
+   "with": {
+    "runs": 3,
+    "usd": 0.176,
+    "calls": 6,
+    "bloodmap_calls": 1,
+    "seconds": 33.996,
+    "input_tokens": 129002,
+    "usd_each": [
+     0.137,
+     0.176,
+     0.197
+    ]
+   }
+  },
+  "hono-explore": {
+   "without": {
+    "runs": 3,
+    "usd": 0.105,
+    "calls": 3,
+    "bloodmap_calls": 0,
+    "seconds": 20.407,
+    "input_tokens": 49327,
+    "usd_each": [
+     0.091,
+     0.105,
+     0.136
+    ]
+   },
+   "with": {
+    "runs": 3,
+    "usd": 0.133,
+    "calls": 5,
+    "bloodmap_calls": 1,
+    "seconds": 24.465,
+    "input_tokens": 84666,
+    "usd_each": [
+     0.115,
+     0.133,
+     0.136
+    ]
+   }
+  },
+  "django-impact": {
+   "without": {
+    "runs": 3,
+    "usd": 0.06,
+    "calls": 3,
+    "bloodmap_calls": 0,
+    "seconds": 17.49,
+    "input_tokens": 49078,
+    "usd_each": [
+     0.048,
+     0.06,
+     0.065
+    ]
+   },
+   "with": {
+    "runs": 3,
+    "usd": 0.062,
+    "calls": 4,
+    "bloodmap_calls": 1,
+    "seconds": 20.716,
+    "input_tokens": 49752,
+    "usd_each": [
+     0.058,
+     0.062,
+     0.064
+    ]
+   }
+  },
+  "hono-edit": {
+   "without": {
+    "runs": 3,
+    "usd": 0.054,
+    "calls": 6,
+    "bloodmap_calls": 0,
+    "seconds": 13.575,
+    "input_tokens": 45253,
+    "usd_each": [
+     0.043,
+     0.054,
+     0.064
+    ]
+   },
+   "with": {
+    "runs": 3,
+    "usd": 0.058,
+    "calls": 4,
+    "bloodmap_calls": 2,
+    "seconds": 13.181,
+    "input_tokens": 48705,
+    "usd_each": [
+     0.05,
+     0.058,
+     0.066
+    ]
+   }
+  }
+ }
+}

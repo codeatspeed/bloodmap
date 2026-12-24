@@ -1,0 +1,9 @@
+---
+import Doc from "../layouts/Doc.astro";
+import * as text from "../../../docs/how-it-works.md";
+import { html, sections } from "../scripts/text";
+const parts = sections(await html(text, "docs"));
+---
+<Doc title="How bloodmap works" description="How bloodmap parses code without a compiler, writes its SQLite index, ranks symbols, and what it was like to build in Blood." heading="No daemon, no magic." parts={parts}>
+  <Fragment slot="lede">A tokenizer, three SQLite tables and PageRank, in about 4,800 lines of <a href="https://github.com/anomalyco/blood">Blood</a>.</Fragment>
+</Doc>

@@ -40,5 +40,12 @@ done
 clang --target=x86_64-apple-macosx15 -isysroot "$SDK" -fuse-ld=lld -flto=full irout/*.o -o r-x64
 ```
 
-On a Mac, leave out `-fuse-ld=lld` to use Apple's linker. Either way this links a valid x86-64 Mach-O. It has
-never been run: the Mac it was built on has no Rosetta.
+On a Mac, leave out `-fuse-ld=lld` to use Apple's linker. Either way this links a valid x86-64 Mach-O.
+
+**It needs one more change to work with files.** Blood declares `fstat`, `lstat` and `fstatat` by their plain names. On x86-64
+macOS those are the old versions, which fill in a struct with 32-bit inode numbers, so sizes and times are read from
+the wrong place. Renaming them in the IR fixes it, and `scripts/build-release.sh` does so:
+
+```sh
+sed -E -i.orig 's/@(stat|lstat|fstat|fstatat)\(/@"\\01_\1$INODE64"(/g' irout/*.ll
+```

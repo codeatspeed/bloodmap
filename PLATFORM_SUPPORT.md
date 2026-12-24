@@ -7,9 +7,9 @@ was executed on one of them.
 | npm package | Blood target | Status | Evidence |
 |---|---|---|---|
 | `@bloodmap/linux-x64` | `x86_64-unknown-linux-musl` | **Go** | static binary, ran |
-| `@bloodmap/linux-arm64` | `aarch64-unknown-linux-musl` | **Go** | static binary, ran under qemu-user |
+| `@bloodmap/linux-arm64` | `aarch64-unknown-linux-musl` | **Go** | static binary, ran under qemu-user and on a GitHub `ubuntu-24.04-arm` machine |
 | `@bloodmap/darwin-arm64` | `aarch64-apple-darwin` | **Go** | built on the Mac, signed ad hoc, 4,570,581 bytes, ran |
-| `@bloodmap/darwin-x64` | `x86_64-apple-darwin` | **Builds with a workaround, never run** | `blood build` fails ([REPRO.md](REPRO.md)); the workaround links a valid Mach-O of 4,127,424 bytes |
+| `@bloodmap/darwin-x64` | `x86_64-apple-darwin` | **Go, with a workaround** | `blood build` fails ([REPRO.md](REPRO.md)); the workaround links a binary of 4,217,672 bytes, which ran on a GitHub `macos-15-intel` machine |
 | `@bloodmap/win32-x64` | `x86_64-pc-windows-msvc` | **No-Go** | see below |
 
 ## Build flags
@@ -31,8 +31,8 @@ was executed on one of them.
 - Blood targets macOS 15.0 or later. Intel Macs are a cross-compile target only: there is no Blood
   toolchain that runs on them.
 - macOS arm64 refuses to run unsigned code. Apple's linker signs its arm64 output ad hoc, and that
-  runs. lld does the same, but a binary linked by lld has not been tried on a Mac. The x64 binary is
-  not signed.
+  runs. lld does the same, and the release binary, linked by lld on Linux, runs on a GitHub `macos-15` machine. The x64
+  binary is not signed.
 - `clang` must be on `PATH`; Blood shells out to it.
 
 ## What was checked on macOS
@@ -63,8 +63,17 @@ did not accept the other spelling. The index now asks the system how the disk sp
 - `read` takes the end of a path, but there the spelling has to be the disk's.
 - `walk.DarwinBulkSys`, the macOS bulk directory call, is required by the types and never used. The `walk`
   library calls it only for listings that ask for file times, and bloodmap reads those itself.
-- Not tried: Intel, Rosetta, macOS versions other than 27.0.1, case-sensitive APFS, and external or
+- Not tried: Rosetta, macOS versions other than 27.0.1, case-sensitive APFS, and external or
   network disks.
+
+## Each release
+
+[`release-check.yml`](.github/workflows/release-check.yml) installs a release with the script from the website on
+x64 and arm64 Linux, an Apple silicon Mac and an Intel Mac. On each it runs [`bench/smoke.sh`](bench/smoke.sh): every
+command on Django 5.2, and SQLite's integrity check on the index. Version 0.1.0 passed on all four.
+
+The first Intel build did not: it failed on its first index. On x86-64 macOS, the plain names `fstat`, `lstat` and `fstatat`
+belong to an old interface with a different struct. `scripts/build-release.sh` now names the current ones.
 
 ## Windows: No-Go for npm
 

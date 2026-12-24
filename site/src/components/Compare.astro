@@ -1,0 +1,51 @@
+---
+// What else an agent can use, and when that is the better choice. Checked against each project's README in December 2026.
+import agents from "../../../bench/agents.json";
+const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+const tasks = Object.values(agents.tasks), cheaper = tasks.filter((t) => t.with.usd < t.without.usd * 0.95).length;
+const words = ["none", "one", "two", "three", "four", "five"];
+const rows = [
+  { name: "ripgrep", to: "https://github.com/BurntSushi/ripgrep", how: "Searches text, with nothing to index.", lacks: "Finds lines. It doesn’t know where a function ends or which match is the definition.", pick: "You want a string, a comment or a config key." },
+  { name: "Repomix", to: "https://github.com/yamadashy/repomix", how: "Packs a repository into one file for a model to read.", lacks: "You pay for all of it up front, though it can drop function bodies.", pick: "The repository is small, or the model has no shell." },
+  { name: "Serena", to: "https://github.com/oraios/serena", how: "An MCP server on top of language servers.", lacks: "A server runs beside the agent, with a language server for each language.", pick: "You need real types, renames, or one of its 40 languages." },
+  { name: "bloodmap", to: "", how: "A program and a SQLite file. It runs when called, then exits.", lacks: "Matches names, not types, and only reads code. Ten languages.", pick: "The codebase is large and the agent has a shell." },
+];
+---
+<section class="wrap" id="compare">
+  <h2>Why not just grep?</h2>
+  <p class="lede">Often you should. Each of these is the right tool for something.</p>
+  <table>
+    <thead><tr><th scope="col"><span>Tool</span></th><th scope="col">What it is</th><th scope="col">What you give up</th><th scope="col">Pick it when</th></tr></thead>
+    <tbody>
+      {rows.map((r) => (
+        <tr class:list={{ ours: !r.to }}>
+          <th scope="row">{r.to ? <a href={r.to}>{r.name}</a> : r.name}</th>
+          <td data-label="What it is">{r.how}</td><td data-label="What you give up">{r.lacks}</td><td data-label="Pick it when">{r.pick}</td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+  <p class="real"><strong>Does it make an agent cheaper?</strong> Sometimes. We gave Claude Code {words[tasks.length]} tasks with and without
+    bloodmap. It clearly cost less on {words[cheaper]} of them. <a href={`${base}benchmarks/#with-a-real-agent`}>See all {words[tasks.length]}</a></p>
+</section>
+
+<style>
+  table { width: 100%; margin-top: clamp(2rem, 4vw, 3rem); border-collapse: collapse; }
+  th, td { padding: 1.15rem 1.6rem 1.15rem 0; border-top: 1px solid var(--edge); text-align: left; vertical-align: top; line-height: 1.45; }
+  thead th { padding-block: 0 0.6rem; border: 0; font-size: 0.95rem; font-weight: 500; color: var(--soft); }
+  thead span { position: absolute; clip-path: inset(50%); }
+  tbody th { width: 17%; font-size: 1.7rem; font-weight: 740; font-stretch: 70%; line-height: 1.1; }
+  tbody th a { text-decoration: none; } tbody th a:hover { text-decoration: underline; color: var(--ink); }
+  td { width: 28%; }
+  .ours th { color: var(--blood); }
+  .ours > * { border-block: 1px solid var(--ink); }
+  .real { max-width: 42rem; margin-top: 2.2rem; }
+  @media (max-width: 52rem) {
+    thead { display: none; }
+    table, tbody, tr, th, td { display: block; width: auto !important; }
+    tr { padding-block: 1.3rem; border-top: 1px solid var(--edge); } .ours { border-block: 1px solid var(--ink); }
+    th, td, .ours > * { padding: 0; border: 0; }
+    td { margin-top: 0.7rem; }
+    td::before { content: attr(data-label); display: block; font-size: 0.85rem; color: var(--soft); }
+  }
+</style>

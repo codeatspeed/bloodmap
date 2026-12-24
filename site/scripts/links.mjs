@@ -19,7 +19,7 @@ for (const file of files(root).filter((f) => f.endsWith(".html"))) {
     const wrong = (why) => bad.push(`${relative(root, file)}: ${to} (${why})`);
     if (url.href.startsWith(REPO)) {
       const path = url.pathname.slice(new URL(REPO).pathname.length).replace(/^\/(blob|tree)\/main\//, "").replace(/\/$/, "");
-      if (path && path !== "/issues" && !tracked.some((t) => t === path || t.startsWith(path + "/"))) wrong("not in the repository");
+      if (path && !["/issues", "/releases/latest"].includes(path) && !tracked.some((t) => t === path || t.startsWith(path + "/"))) wrong("not in the repository");
     } else if (url.origin === "https://x") {
       if (!url.pathname.startsWith(BASE)) { wrong("outside the website"); continue; }
       let at = join(root, decodeURIComponent(url.pathname.slice(BASE.length)));

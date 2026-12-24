@@ -1,15 +1,16 @@
 ---
 // The name and the pages, on top of every page but the playground.
+import Invert from "./Invert.astro";
 import Logo from "./Logo.astro";
 const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
-const pages = [["Playground", "playground/"], ["Guide", "guide/"], ["Benchmarks", "benchmarks/"]];
+const pages = [["Playground", "playground/"], ["Guide", "guide/"], ["How it works", "how-it-works/"], ["Benchmarks", "benchmarks/"]];
 ---
 <div class="top">
   <a class="name" href={base} aria-label="bloodmap, home"><Logo /></a>
   <nav aria-label="Website">
     {pages.map(([name, to]) => <a href={base + to} aria-current={Astro.url.pathname.replace(/\/?$/, "/") === base + to ? "page" : undefined}>{name}</a>)}
     <a href="https://github.com/codeatspeed/bloodmap">GitHub</a>
-    <button class="invert" type="button" aria-pressed="false" title="Show the film as a negative">Invert</button>
+    <Invert />
   </nav>
 </div>
 
@@ -22,11 +23,5 @@ const pages = [["Playground", "playground/"], ["Guide", "guide/"], ["Benchmarks"
   nav a { padding-block: 0.3rem; text-decoration: none; border-bottom: 2px solid transparent; }
   nav a:hover { border-color: var(--blood); color: var(--ink); }
   nav a[aria-current] { border-color: var(--ink); }
-  .invert { background: none; border: 0; padding: 0.3rem 0; cursor: pointer; }
-  .invert:hover { color: var(--blood); }
   @media (max-width: 40rem) { nav { gap: 0.3rem 0.95rem; font-size: 0.95rem; } }
 </style>
-
-<script>
-  import "../scripts/invert";
-</script>

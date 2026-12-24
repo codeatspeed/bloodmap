@@ -6,6 +6,7 @@ const say: Record<string, string> = {
   map: "The signatures the rest of the code depends on most.", sym: "Find a definition by its name, or by some of its letters.",
   read: "One definition, and the imports of its file.", refs: "Each line that imports, calls or mentions a name.",
   "diff-ctx": "What your uncommitted change touches, and who uses that.",
+  init: "Teach your agent these commands. Running it again changes nothing.",
 };
 ---
 <section class="wrap" id="try">
@@ -27,7 +28,7 @@ const say: Record<string, string> = {
       <pre tabindex="0" aria-label="Output"></pre>
     </div>
   </div>
-  <p class="note">Recorded on <a href="https://github.com/honojs/hono">honojs/hono</a> at {repo.commit}, not run in your browser. Tokens are estimated at four bytes each.</p>
+  <p class="note">Recorded on <a href="https://github.com/honojs/hono">honojs/hono</a> at {repo.commit}, not run in your browser. Tokens are counted with OpenAI’s o200k tokenizer.</p>
 </section>
 
 <style>

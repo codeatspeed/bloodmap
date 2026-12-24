@@ -71,4 +71,10 @@ section.wrap { padding-block: clamp(3.5rem, 7vw, 6.5rem); }
 .cell .go { padding: 0; border: 0; background: none; font: inherit; color: inherit; text-decoration: underline; text-decoration-color: #ffffff40; text-underline-offset: 0.25em; cursor: pointer; }
 .cell .go:hover { color: var(--cell-blood); text-decoration-color: currentColor; }
 
+/* Added by scripts/copy.ts. */
+.copy { position: relative; }
+.copy > pre { padding-right: 5.4rem !important; }
+.copy > button { position: absolute; top: 0.6rem; right: 0.6rem; padding: 0.25rem 0.7rem; border: 0; border-radius: 2px; background: #2b353b; color: var(--cell-ink); font-size: 0.85rem; cursor: pointer; }
+.copy > button:hover { background: var(--cell-blood); color: #16060a; }
+
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }

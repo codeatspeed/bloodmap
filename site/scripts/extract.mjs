@@ -5,15 +5,16 @@
 //
 // Edits src/context.ts in the checkout for the `diff-ctx` step, and puts it back.
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { encode } from "gpt-tokenizer/encoding/o200k_base";
 import { vessels } from "./tree.mjs";
 
 const [bin, repo] = process.argv.slice(2);
 if (!repo) { console.error("usage: extract.mjs <bloodmap binary> <hono checkout>"); process.exit(2); }
 const run = (...args) => execFileSync(bin, [...args, "--root", repo], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 28 });
 const out = (name, data) => writeFileSync(new URL(`../src/data/${name}.json`, import.meta.url), JSON.stringify(data));
-const tokens = (text) => Math.round(Buffer.byteLength(text) / 4);
+const tokens = (text) => encode(text, { disallowedSpecial: new Set() }).length;
 
 run("index", "--force");
 const db = new DatabaseSync(`${repo}/.bloodmap/index.db`);
@@ -50,7 +51,7 @@ try { writeFileSync(file, edited); step(["diff-ctx"], 12); } finally { writeFile
 
 // ---- the guide's commands, with every combination of their flags ----
 const guide = [
-  { cmd: ["map"], base: ["--budget", "4000"], flags: [["--budget 300", "Fit the answer in about 300 tokens instead of 4,000."], ["--pkg src/jsx", "Only this directory."], ["--json", "Structured output, for scripts."]] },
+  { cmd: ["map"], base: ["--budget", "4000"], flags: [["--budget 300", "Fit the answer in about 300 tokens instead of 4,000, at four bytes each."], ["--pkg src/jsx", "Only this directory."], ["--json", "Structured output, for scripts."]] },
   { cmd: ["sym", "redirect"], flags: [["--limit 3", "At most three answers instead of 20."], ["--pkg src/helper", "Only this directory."], ["--json", "Structured output, for scripts."]] },
   { cmd: ["read", "Context.redirect"], flags: [["--json", "Structured output, for scripts."]] },
   { cmd: ["refs", "HTTPException"], flags: [["--limit 5", "The first five lines instead of 100, and how many more there are."], ["--pkg src/middleware", "Only this directory."], ["--json", "Structured output, for scripts."]] },
@@ -63,7 +64,15 @@ const variants = ({ cmd, flags }) => Array.from({ length: 1 << flags.length }, (
   const lines = text.trimEnd().split("\n"), keep = 60;
   return { lines: lines.slice(0, keep).map((l) => l.length > 6000 ? l.slice(0, 6000) + "…" : l), more: Math.max(0, lines.length - keep), tokens: tokens(text) };
 });
-try { writeFileSync(file, edited); out("guide", guide.map((g) => ({ cmd: g.cmd, flags: g.flags, out: variants(g) }))); } finally { writeFileSync(file, before); }
+const commands = [];
+try { writeFileSync(file, edited); commands.push(...guide.map((g) => ({ cmd: g.cmd, flags: g.flags, out: variants(g) }))); } finally { writeFileSync(file, before); }
+// `init` says one line, so what it wrote goes below it.
+const lines = `${repo}/AGENTS.md`;
+execFileSync("git", ["-C", repo, "diff", "--quiet", "HEAD"]);
+const said = run("init", "--agent").trimEnd(), agents = readFileSync(lines, "utf8").trimEnd();
+rmSync(lines);
+commands.push({ cmd: ["init", "--agent"], flags: [], out: [{ lines: [said, "", "$ cat AGENTS.md", ...agents.split("\n")], more: 0, tokens: tokens(agents) }] });
+out("guide", commands);
 
 const def = JSON.parse(run("sym", "Context.redirect", "--limit", "1", "--json"));
 

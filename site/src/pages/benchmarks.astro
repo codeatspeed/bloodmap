@@ -5,9 +5,8 @@ import { results } from "../data/results";
 import Doc from "../layouts/Doc.astro";
 import * as checks from "../../../bench/README.md";
 import * as speed from "../../../BENCHMARKS.md";
-import { html, sections } from "../scripts/text";
-const wanted = ["accuracy", "correctness-of-updates"];
-const parts = [...sections(await html(speed, "")), ...sections(await html(checks, "bench")).filter((p) => wanted.includes(p.id))];
+import { html, sections, SHOWN } from "../scripts/text";
+const parts = [...sections(await html(speed, "")), ...sections(await html(checks, "bench")).filter((p) => SHOWN.includes(`#${p.id}`))];
 ---
 <Doc title="bloodmap benchmarks" description="Every result of the bloodmap benchmarks on ten open source repositories, including the targets it misses, and how to repeat them." heading="Every result, misses included." parts={parts}>
   <Fragment slot="lede">{results.length} open source repositories, from Vite to LLVM, on a shared 6-CPU server. Choose what to compare. The tables, the method and the missed targets are below.</Fragment>
