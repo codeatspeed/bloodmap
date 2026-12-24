@@ -1,0 +1,23 @@
+{
+ "name": "llvm-project",
+ "commit": "fd0556bfa",
+ "origin": "llvm/llvm-project",
+ "files": 194651,
+ "symbols": 885594,
+ "edges": 14490217,
+ "lines": 52338774,
+ "db_mb": 1300.9,
+ "symbol": "uint8_t",
+ "cold_ms": 20490.0,
+ "rss_mb": 714.6,
+ "touch_ms": 452.5,
+ "edit_ms": 364.4,
+ "map_ms": 339.0,
+ "sym_ms": 206.1,
+ "refs_ms": 257.7,
+ "read_ms": 193.3,
+ "map_answer_ms": 3.9,
+ "sym_answer_ms": 9.1,
+ "refs_answer_ms": 7.8,
+ "read_answer_ms": 0.5
+}

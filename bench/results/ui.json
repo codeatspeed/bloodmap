@@ -1,0 +1,23 @@
+{
+ "name": "ui",
+ "commit": "b37b8de",
+ "origin": "shadcn-ui/ui",
+ "files": 6434,
+ "symbols": 18537,
+ "edges": 360365,
+ "lines": 939333,
+ "db_mb": 29.0,
+ "symbol": "IconPlaceholder",
+ "cold_ms": 370.0,
+ "rss_mb": 32.5,
+ "touch_ms": 35.9,
+ "edit_ms": 64.0,
+ "map_ms": 30.0,
+ "sym_ms": 35.6,
+ "refs_ms": 27.4,
+ "read_ms": 37.2,
+ "map_answer_ms": 2.7,
+ "sym_answer_ms": 0.8,
+ "refs_answer_ms": 3.1,
+ "read_answer_ms": 0.6
+}

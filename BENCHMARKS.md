@@ -1,107 +1,104 @@
 # Benchmarks
 
-Measured 2026-12-23 with the binary that ships in `@bloodmap/linux-x64` (static musl, size-optimised,
-generic x86-64), on a shared 6-core AMD EPYC VPS with 11 GB of memory, Linux 6.8, files in the page
-cache. The machine is noisy, so there are two full runs of `bench/run.py`, one after the other.
+Every figure on this page was printed by [`bench/run.sh`](bench/run.sh) on 2026-12-24, on this machine:
+
+- **Hardware:** a shared VPS with 6 virtual CPUs (`lscpu`: AMD EPYC Processor (with IBPB)) and 12 GB of RAM
+- **System:** Ubuntu 24.04.5 LTS, Linux 6.8.0-155, x86_64
+- **Compiler:** Blood 0.0.20 (#46d1449e)
+- **Binary:** bloodmap 0.1.0, the static `linux-x64` release build, stripped: **4,928,288 bytes**
+
+## Six repositories
+
+| Repository | Files | Lines | Symbols | Edges | Cold index | Touch 3 files | Edit 3 files | Peak RSS | DB size |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| vitejs/vite | 2,971 | 178,372 | 6,244 | 67,866 | 160 ms | 28 ms | 90 ms | 17 MB | 6.2 MB |
+| shadcn-ui/ui | 6,434 | 939,333 | 18,537 | 360,365 | 370 ms | 36 ms | 64 ms | 32 MB | 29.0 MB |
+| django/django | 6,983 | 1,102,535 | 42,455 | 323,506 | 970 ms | 52 ms | 120 ms | 34 MB | 33.2 MB |
+| home-assistant/core | 31,887 | 7,537,645 | 219,680 | 2,971,318 | 3.87 s | 205 ms | 115 ms | 165 MB | 296.9 MB |
+| rust-lang/cargo | 2,798 | 431,499 | 14,647 | 202,139 | 380 ms | 84 ms | 49 ms | 23 MB | 17.6 MB |
+| anomalyco/blood | 7,158 | 4,181,509 | 175,189 | 4,251,569 | 3.16 s | 40 ms | 76 ms | 195 MB | 308.7 MB |
+
+- **Cold index:** `bloodmap map --budget 2000` with no `.bloodmap/`. Median of 3 runs, as is peak memory (RSS).
+- **Touch 3 files:** the same command after `touch` on three source files. Their contents are the same,
+  so nothing is parsed again. Mean of 3 runs, with different files each time.
+- **Edit 3 files:** the same, after adding a line to three source files. These are parsed again and the
+  database updated.
+
+Times are for the whole process, from start to exit, with the files already in the page cache.
+
+### Queries
+
+The median of 5 runs. The first four columns time the whole command. Every command checks each file for
+changes before it answers; "answer" is what is left after that check, as `--time` reports it. The symbol
+is one that the repository defines once, exports, and depends on more than any other like it.
+
+| Repository | Symbol | `sym` | `refs` | `read` | `map` | `sym` answer | `refs` answer | `read` answer | `map` answer |
+|---|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| vitejs/vite | `defineConfig` | 28 ms | 41 ms | 30 ms | 33 ms | 0.7 ms | 3.2 ms | 0.9 ms | 2.2 ms |
+| shadcn-ui/ui | `IconPlaceholder` | 36 ms | 27 ms | 37 ms | 30 ms | 0.8 ms | 3.1 ms | 0.6 ms | 2.7 ms |
+| django/django | `SimpleTestCase` | 49 ms | 47 ms | 29 ms | 35 ms | 3.7 ms | 4.9 ms | 0.8 ms | 3.2 ms |
+| home-assistant/core | `HomeAssistant` | 108 ms | 99 ms | 73 ms | 75 ms | 8.5 ms | 22 ms | 0.9 ms | 2.1 ms |
+| rust-lang/cargo | `assert_ui` | 30 ms | 27 ms | 37 ms | 27 ms | 2.7 ms | 2.1 ms | 0.6 ms | 2.1 ms |
+| anomalyco/blood | `Option` | 76 ms | 127 ms | 55 ms | 60 ms | 7.6 ms | 18 ms | 0.7 ms | 3.0 ms |
+
+## Four very large ones
+
+The same script, on the Kubernetes, VS Code, LLVM and Linux sources.
+
+| Repository | Files | Lines | Symbols | Edges | Cold index | Touch 3 files | Edit 3 files | Peak RSS | DB size |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| kubernetes/kubernetes | 26,459 | 5,998,317 | 175,167 | 3,218,201 | 3.29 s | 95 ms | 95 ms | 160 MB | 299.7 MB |
+| microsoft/vscode | 20,483 | 7,409,290 | 221,345 | 4,401,306 | 4.46 s | 60 ms | 73 ms | 213 MB | 364.1 MB |
+| llvm/llvm-project | 194,651 | 52,338,774 | 885,594 | 14,490,217 | 20.49 s | 452 ms | 364 ms | 715 MB | 1300.9 MB |
+| torvalds/linux | 97,978 | 45,172,379 | 963,063 | 18,944,195 | 24.93 s | 173 ms | 191 ms | 946 MB | 1841.0 MB |
+
+| Repository | Symbol | `sym` | `refs` | `read` | `map` | `sym` answer | `refs` answer | `read` answer | `map` answer |
+|---|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| kubernetes/kubernetes | `Duration` | 67 ms | 57 ms | 76 ms | 72 ms | 6.6 ms | 4.0 ms | 0.6 ms | 2.3 ms |
+| microsoft/vscode | `types` | 58 ms | 71 ms | 54 ms | 52 ms | 6.4 ms | 9.4 ms | 0.6 ms | 3.2 ms |
+| llvm/llvm-project | `uint8_t` | 206 ms | 258 ms | 193 ms | 339 ms | 9.1 ms | 7.8 ms | 0.5 ms | 3.9 ms |
+| torvalds/linux | `MODULE_DESCRIPTION` | 159 ms | 144 ms | 164 ms | 141 ms | 18 ms | 12 ms | 0.7 ms | 3.9 ms |
 
 ## Against the targets
 
-A generated monorepo of 10,000 files (27 MB): TypeScript, Python, Go, Rust, Blood and Markdown, in
-67,632 symbols and 235,463 edges.
+The 5 ms query target is judged on the answer alone. Whole commands take 27 to 127 ms on the six, so none
+of them would meet it.
 
-| | target | run 1 median | run 2 median | best | |
-|---|---|---|---|---|---|
-| Cold index | < 500 ms | 411 ms | 489 ms | 306 ms | **met**, narrowly in run 2 |
-| Sync after touching 3 files | < 10 ms | 24 ms | 26 ms | 17 ms | **missed** |
-| Sync after editing 3 files | < 10 ms | 29 ms | 31 ms | 22 ms | **missed** |
-| `sym`, exact name | < 5 ms | 4.9 ms | 5.9 ms | 3.9 ms | **borderline** |
-| `sym`, fuzzy | < 5 ms | 5.5 ms | 6.0 ms | 4.2 ms | **missed**, by up to 1 ms |
-| `map` | < 5 ms | 6.4 ms | 6.3 ms | 5.2 ms | **missed**, by about 1.4 ms |
-| `refs` | < 5 ms | 2.3 ms | 2.5 ms | 1.8 ms | **met** |
-| `read` | < 5 ms | 0.5 ms | 0.4 ms | 0.3 ms | **met** |
-| Peak memory | < 50 MB | 35 MB | 35 MB | | **met** |
-| Binary | < 5 MB | 4.92 MB | | | **met** |
+| Target | |
+|---|---|
+| Binary under 5 MB | **Met** |
+| Re-index 3 files in home-assistant within 15 ms | **Missed**: 205 ms touched, 115 ms edited |
+| Answer a query within 5 ms, home-assistant | `read` and `map` **met**; `sym` (8.5 ms) and `refs` (22 ms) **missed** |
+| Answer a query within 5 ms, the other five | `read` and `map` **met** on all; `sym` and `refs` missed on one, `anomalyco/blood` |
 
-Query times leave out the sync that comes first. With nothing changed, the sync takes 15 to 17 ms
-(best 11), so a whole `refs` command takes 22 to 25 ms from start to exit.
+**Why re-indexing misses.** There is no daemon watching the files, so each command asks the system about
+every one of them. The table shows it: on home-assistant, `read` takes 73 ms in all and 0.9 ms of that is
+the answer. Most of the rest is that check, over 31,887 files.
 
-### Why the sync misses
+**Why `refs` misses.** `HomeAssistant` is used all over that repository. `refs` prints the first 100 lines
+that use a name, then counts every other one.
 
-There is no daemon, so every command asks the system about all 10,000 files. A bare C program that
-only calls `fstatat` on them, with 5 threads, takes 10.9 ms here (median of 40 runs; best 7.2). That
-uses up the target before bloodmap reads or writes anything. Updating the database for three
-changed files adds roughly 10 ms.
+## How far to trust these
 
-The time follows the number of files, so smaller repositories sync proportionally faster. Getting
-under 10 ms at this size would take fewer system calls, which means a file watcher and so a daemon,
-or a machine with faster ones. macOS has not been measured.
+The machine is shared and noisy. The same command can take twice as long from one minute to the next, so
+read small differences between rows as noise. It shows in the table: touching three home-assistant files
+came out slower than editing three, which does more work. A cold disk cache was not measured, and neither was macOS,
+where the binaries have never been run. The `linux-arm64` binary has only run under emulation.
 
-### Why `sym` and `map` are over
-
-The static binary is what costs them the target. The same source built against glibc answers `map`
-in 4.9 ms and `sym` in 4.7 to 4.8 ms, where the static one took 6.1 and 5.7 in the same alternating
-runs. Static linking stays because one file then runs on any distribution, Alpine included.
-
-`scripts/musl-fast.c` replaces musl's `malloc` and memory copying to win back most of the difference:
-
-| medians, alternating runs | cold index | `map` | `sym` | `refs` |
-|---|---|---|---|---|
-| static, plain musl | 466 ms | 7.3 ms | 5.8 ms | 2.2 ms |
-| static, with `musl-fast.c` | 334 ms | 5.2 ms | 5.7 ms | 1.7 ms |
-| glibc | 366 ms | 4.6 ms | 4.4 ms | 1.4 ms |
-
-These three were measured before outlining, which costs another 0.2 to 0.5 ms a query and is what
-keeps the binary under 5 MB.
-
-## Real repositories
-
-| | files | cold index, median | peak memory | index size |
-|---|---|---|---|---|
-| `honojs/hono` | 513 | 71 to 79 ms | 17 MB | 5 MB |
-| `anomalyco/blood` (189 MB of source) | 6,835 | 3.3 s | 185 MB | 287 MB |
-
-The Blood repository has seven times the text of the generated one in fewer files. **The 500 ms and
-50 MB targets do not hold there**: both grow with the amount of code, not the number of files.
-
-## Accuracy
-
-Against the TypeScript compiler on hono (418 files), and Python's `ast` on its standard library (567
-files):
-
-| | found | | extra |
-|---|---|---|---|
-| TS symbols | 1700 / 1700 | 100% | 120 |
-| TS line ranges | 1727 / 1736 | 99.5% | |
-| TS exports | 782 / 782 | 100% | 89 |
-| TS imports | 3399 / 3409 | 99.7% | 0 |
-| TS calls | 47861 / 47861 | 100% | 64 |
-| Python definitions | 15760 / 15760 | 100% | 0 |
-| Python line ranges | 15760 / 15760 | 100% | 0 |
-| Python calls | 52923 / 52973 | 99.9% | 12 |
-
-The extra TypeScript symbols are abstract, overloaded and `declare`d members, and the extra exports
-are members of exported classes; bloodmap lists both on purpose. The nine line ranges are overloads,
-which it joins into one symbol. Go, Rust and Blood have tests, but nothing here to compare with.
-
-## Correctness of updates
-
-- `bench/consistency.py` edits, empties, adds, renames, deletes and ignores files in the generated
-  repository. After each step the updated index has the same contents as one built from scratch.
-- `bench/determinism.py` rebuilds an index 12 times, half with the x64 binary and half with the
-  arm64 one under qemu. Every answer is byte-identical.
-- SQLite's `PRAGMA integrity_check` passes on indexes that bloodmap wrote directly and then updated.
-
-## Not measured
-
-The macOS binaries have never been run. The arm64 Linux binary has only run under emulation, so it
-has no timings. A truly cold disk cache needs root to test.
+[Accuracy, and other checks](bench/README.md), are on a page of their own.
 
 ## Repeating this
 
 ```sh
-python3 bench/run.py <binary> [repo ...]
-python3 bench/consistency.py <binary> <generated repo>
-python3 bench/determinism.py <repo> <binary> [other binary ...]
-node bench/accuracy_ts.mjs <binary> <repo> <path to typescript.js>
-python3 bench/accuracy_py.py <binary> <directory>
+git clone https://github.com/codeatspeed/bloodmap && cd bloodmap
+scripts/build-release.sh linux-x64                    # its header lists what it needs
+bench/run.sh npm/linux-x64/bin/bloodmap               # clones the six into bench-repos/, then runs
+
+# the large ones: any clone can be given
+git clone --depth 1 https://github.com/torvalds/linux /tmp/linux
+bench/run.sh npm/linux-x64/bin/bloodmap /tmp/linux
 ```
+
+Clones follow each project's latest commit. The commits measured here are in
+[`bench/results/`](bench/results), one file for each repository. The script briefly edits source files in
+the repositories it is given, so use clones you do not work in.

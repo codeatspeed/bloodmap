@@ -1,0 +1,23 @@
+{
+ "name": "vscode",
+ "commit": "6fe22798",
+ "origin": "microsoft/vscode",
+ "files": 20483,
+ "symbols": 221345,
+ "edges": 4401306,
+ "lines": 7409290,
+ "db_mb": 364.1,
+ "symbol": "types",
+ "cold_ms": 4460.0,
+ "rss_mb": 213.1,
+ "touch_ms": 60.2,
+ "edit_ms": 72.7,
+ "map_ms": 51.7,
+ "sym_ms": 58.5,
+ "refs_ms": 70.7,
+ "read_ms": 54.0,
+ "map_answer_ms": 3.2,
+ "sym_answer_ms": 6.4,
+ "refs_answer_ms": 9.4,
+ "read_answer_ms": 0.6
+}

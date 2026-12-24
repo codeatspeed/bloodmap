@@ -1,0 +1,23 @@
+{
+ "name": "cargo",
+ "commit": "75508e4",
+ "origin": "rust-lang/cargo",
+ "files": 2798,
+ "symbols": 14647,
+ "edges": 202139,
+ "lines": 431499,
+ "db_mb": 17.6,
+ "symbol": "assert_ui",
+ "cold_ms": 380.0,
+ "rss_mb": 22.8,
+ "touch_ms": 83.9,
+ "edit_ms": 48.6,
+ "map_ms": 27.0,
+ "sym_ms": 29.5,
+ "refs_ms": 26.8,
+ "read_ms": 37.1,
+ "map_answer_ms": 2.1,
+ "sym_answer_ms": 2.7,
+ "refs_answer_ms": 2.1,
+ "read_answer_ms": 0.6
+}

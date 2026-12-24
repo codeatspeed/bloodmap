@@ -1,0 +1,23 @@
+{
+ "name": "kubernetes",
+ "commit": "f5597849",
+ "origin": "kubernetes/kubernetes",
+ "files": 26459,
+ "symbols": 175167,
+ "edges": 3218201,
+ "lines": 5998317,
+ "db_mb": 299.7,
+ "symbol": "Duration",
+ "cold_ms": 3290.0,
+ "rss_mb": 160.5,
+ "touch_ms": 95.3,
+ "edit_ms": 95.2,
+ "map_ms": 72.2,
+ "sym_ms": 67.0,
+ "refs_ms": 57.2,
+ "read_ms": 76.1,
+ "map_answer_ms": 2.3,
+ "sym_answer_ms": 6.6,
+ "refs_answer_ms": 4.0,
+ "read_answer_ms": 0.6
+}
