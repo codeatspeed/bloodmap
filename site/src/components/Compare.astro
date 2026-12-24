@@ -1,20 +1,44 @@
 ---
-// What else an agent can use, and when that is the better choice. Checked against each project's README in December 2026.
-import agents from "../../../bench/agents.json";
+// What else an agent can use, what each one cost in bench/agents.py, and when it is the better choice.
+// The descriptions were checked against each project's README in December 2026.
+import { tasks, tools, total } from "../data/contest";
 const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
-const tasks = Object.values(agents.tasks), cheaper = tasks.filter((t) => t.with.usd < t.without.usd * 0.95).length;
-const words = ["none", "one", "two", "three", "four", "five"];
+const words = ["none", "one", "two", "three", "four", "five", "six", "seven", "eight"];
+const agents = [["claude", "Claude Code"], ["codex", "Codex"]] as const;
+const cost = tools.map(([arm, name]) => ({ arm, name, by: agents.map(([a]) => total(a, arm)) }));
+const most = Math.max(...cost.flatMap((c) => c.by.map((x) => x.usd)));
 const rows = [
   { name: "ripgrep", to: "https://github.com/BurntSushi/ripgrep", how: "Searches text, with nothing to index.", lacks: "Finds lines. It doesn’t know where a function ends or which match is the definition.", pick: "You want a string, a comment or a config key." },
-  { name: "Repomix", to: "https://github.com/yamadashy/repomix", how: "Packs a repository into one file for a model to read.", lacks: "You pay for all of it up front, though it can drop function bodies.", pick: "The repository is small, or the model has no shell." },
   { name: "Serena", to: "https://github.com/oraios/serena", how: "An MCP server on top of language servers.", lacks: "A server runs beside the agent, with a language server for each language.", pick: "You need real types, renames, or one of its 40 languages." },
+  { name: "CodeGraph", to: "https://github.com/colbymchenry/codegraph", how: "An MCP server with a graph of the code in SQLite, and a hook that adds to your prompts.", lacks: "The first index is slow and takes gigabytes of memory on a large repository.", pick: "You want context added to a prompt before the agent asks for it." },
+  { name: "codebase-memory-mcp", to: "https://github.com/DeusData/codebase-memory-mcp", how: "An MCP server with a graph you can query.", lacks: "A background process, and the dearest with Codex in our test.", pick: "You want to write graph queries yourself." },
   { name: "bloodmap", to: "", how: "A program and a SQLite file. It runs when called, then exits.", lacks: "Matches names, not types, and only reads code. Ten languages.", pick: "The codebase is large and the agent has a shell." },
 ];
 ---
 <section class="wrap" id="compare">
-  <h2>Why not just grep?</h2>
-  <p class="lede">Often you should. Each of these is the right tool for something.</p>
-  <table>
+  <h2>Against the others</h2>
+  <p class="lede">We asked two coding agents {words[tasks]} questions about code that bloodmap had not been tuned on. Shorter is cheaper.</p>
+  <div class="race">
+    {agents.map(([, label], k) => (
+      <table>
+        <caption>{label}</caption>
+        <thead><tr><th scope="col">Tool</th><th scope="col">Cost</th><th scope="col">Tool calls</th><th scope="col">Key places found</th></tr></thead>
+        <tbody>
+          {cost.map((c) => (
+            <tr class:list={{ ours: c.arm === "bloodmap" }}>
+              <th scope="row">{c.name}</th>
+              <td><i style={`width:${(c.by[k].usd / most) * 100}%`}></i>${c.by[k].usd.toFixed(2)}</td>
+              <td>{Math.round(c.by[k].calls)}</td><td>{Math.round(c.by[k].right * 100)}%</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    ))}
+  </div>
+  <p class="real">bloodmap cost less than the other three tools with both agents. With Codex, using no tool at all cost less still. And bloodmap’s answers
+    were no fuller: with Claude they named slightly fewer of the places that matter. <a href={`${base}benchmarks/#with-a-real-agent`}>Every question, and how we asked</a></p>
+  <h3>When to pick which</h3>
+  <table class="pick">
     <thead><tr><th scope="col"><span>Tool</span></th><th scope="col">What it is</th><th scope="col">What you give up</th><th scope="col">Pick it when</th></tr></thead>
     <tbody>
       {rows.map((r) => (
@@ -25,27 +49,36 @@ const rows = [
       ))}
     </tbody>
   </table>
-  <p class="real"><strong>Does it make an agent cheaper?</strong> Sometimes. We gave Claude Code {words[tasks.length]} tasks with and without
-    bloodmap. It clearly cost less on {words[cheaper]} of them. <a href={`${base}benchmarks/#with-a-real-agent`}>See all {words[tasks.length]}</a></p>
 </section>
 
 <style>
-  table { width: 100%; margin-top: clamp(2rem, 4vw, 3rem); border-collapse: collapse; }
-  th, td { padding: 1.15rem 1.6rem 1.15rem 0; border-top: 1px solid var(--edge); text-align: left; vertical-align: top; line-height: 1.45; }
-  thead th { padding-block: 0 0.6rem; border: 0; font-size: 0.95rem; font-weight: 500; color: var(--soft); }
+  .race { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.5rem clamp(2rem, 5vw, 5rem); margin-top: clamp(2rem, 4vw, 3rem); }
+  .race table { width: 100%; border-collapse: collapse; align-self: start; font-variant-numeric: tabular-nums; }
+  caption { padding-bottom: 0.8rem; text-align: left; font-size: 1.7rem; font-weight: 740; font-stretch: 70%; }
+  .race th, .race td { padding: 0.6rem 0.8rem 0.6rem 0; border-top: 1px solid var(--edge); text-align: left; font-weight: 400; line-height: 1.25; }
+  .race thead th { border: 0; padding-block: 0 0.4rem; font-size: 0.85rem; color: var(--soft); vertical-align: bottom; }
+  .race tbody th { overflow-wrap: anywhere; }
+  .race td:nth-child(2) { width: 34%; }
+  .race i { display: block; height: 5px; margin-bottom: 0.35rem; background: rgb(var(--vessel) / 0.35); }
+  .race .ours > * { font-weight: 680; } .race .ours th { color: var(--blood); } .race .ours i { background: var(--blood); }
+  h3 { margin-top: clamp(2.5rem, 5vw, 4rem); }
+  .pick { width: 100%; margin-top: 1.6rem; border-collapse: collapse; }
+  .pick th, .pick td { padding: 1.15rem 1.6rem 1.15rem 0; border-top: 1px solid var(--edge); text-align: left; vertical-align: top; line-height: 1.45; }
+  .pick thead th { padding-block: 0 0.6rem; border: 0; font-size: 0.95rem; font-weight: 500; color: var(--soft); }
   thead span { position: absolute; clip-path: inset(50%); }
-  tbody th { width: 17%; font-size: 1.7rem; font-weight: 740; font-stretch: 70%; line-height: 1.1; }
+  .pick tbody th { width: 20%; font-size: 1.7rem; font-weight: 740; font-stretch: 70%; line-height: 1.1; overflow-wrap: anywhere; }
   tbody th a { text-decoration: none; } tbody th a:hover { text-decoration: underline; color: var(--ink); }
-  td { width: 28%; }
-  .ours th { color: var(--blood); }
-  .ours > * { border-block: 1px solid var(--ink); }
-  .real { max-width: 42rem; margin-top: 2.2rem; }
+  .pick td { width: 27%; }
+  .pick .ours th { color: var(--blood); }
+  .pick .ours > * { border-block: 1px solid var(--ink); }
+  .real { max-width: 46rem; margin-top: 2.2rem; }
   @media (max-width: 52rem) {
-    thead { display: none; }
-    table, tbody, tr, th, td { display: block; width: auto !important; }
-    tr { padding-block: 1.3rem; border-top: 1px solid var(--edge); } .ours { border-block: 1px solid var(--ink); }
-    th, td, .ours > * { padding: 0; border: 0; }
-    td { margin-top: 0.7rem; }
-    td::before { content: attr(data-label); display: block; font-size: 0.85rem; color: var(--soft); }
+    .race { grid-template-columns: minmax(0, 1fr); }
+    .pick thead { display: none; }
+    .pick, .pick tbody, .pick tr, .pick th, .pick td { display: block; width: auto !important; }
+    .pick tr { padding-block: 1.3rem; border-top: 1px solid var(--edge); } .pick .ours { border-block: 1px solid var(--ink); }
+    .pick th, .pick td, .pick .ours > * { padding: 0; border: 0; }
+    .pick td { margin-top: 0.7rem; }
+    .pick td::before { content: attr(data-label); display: block; font-size: 0.85rem; color: var(--soft); }
   }
 </style>

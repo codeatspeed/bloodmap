@@ -107,25 +107,75 @@ little. An agent seldom opens a whole large file, though, so this is not what a 
 
 ## With a real agent
 
-We gave Claude Code five tasks, with and without bloodmap. Each figure is the median of three attempts.
+We asked Claude Code and Codex six questions about three repositories, with bloodmap, with three other code-search
+tools, and with none. bloodmap had never been tuned on these questions or repositories. We wrote the questions, and the places a good
+answer names, before the first attempt. Costs, calls and times are the sum of six medians of three attempts.
 
-| Task | Cost without | Cost with | | Tool calls | Time |
-|---|--:|--:|--:|--:|--:|
-| cargo: how does it decide what to rebuild? | $0.272 | $0.171 | −37% | 14 → 6 | 37 → 31 s |
-| Django: how does `migrate` choose and order migrations? | $0.159 | $0.176 | +11% | 9 → 6 | 27 → 34 s |
-| hono: how does it find and run handlers? | $0.105 | $0.133 | +27% | 3 → 5 | 20 → 24 s |
-| Django: who is affected by a new parameter? | $0.060 | $0.062 | +3% | 3 → 4 | 17 → 21 s |
-| hono: reject an empty redirect, with a test | $0.054 | $0.058 | +7% | 6 → 4 | 14 → 13 s |
+**Claude Code**
 
-**It clearly helped on one task of five.** That was the biggest exploration, in a file of over 2,000 lines, where the
-agent read less source to give the same kind of answer. On the others, `grep` and reading a few ranges of lines
-cost the same or less. The agent used bloodmap in every attempt that had it, but sometimes printed more than it needed.
+| | Cost | Tool calls | Time | Key places named |
+|---|--:|--:|--:|--:|
+| **bloodmap** | $0.59 | 22 | 207 s | 90% |
+| No tool | $0.86 | 43 | 240 s | 93% |
+| Serena | $1.02 | 53 | 323 s | 92% |
+| CodeGraph | $1.20 | 41 | 197 s | 91% |
+| codebase-memory-mcp | $1.22 | 47 | 234 s | 94% |
 
-Three attempts at five tasks with one model is a small test. Expect other results with other models, and
-measure your own. [`bench/agents.py`](bench/agents.py) has the exact questions and method, and
-[`bench/agents.json`](bench/agents.json) the results. The agent was Claude Code 2.1.354 with Sonnet 5.6, on 2026-12-24. The
-tasks were chosen before any result was seen. An earlier set of attempts was thrown out because the agent had not been
-shown the bloodmap instructions. Costs are at API prices.
+**Codex**
+
+| | Cost | Tool calls | Time | Key places named |
+|---|--:|--:|--:|--:|
+| **bloodmap** | $0.89 | 38 | 321 s | 85% |
+| No tool | $0.84 | 33 | 250 s | 85% |
+| Serena | $0.96 | 39 | 328 s | 82% |
+| CodeGraph | $1.00 | 27 | 351 s | 86% |
+| codebase-memory-mcp | $1.18 | 69 | 431 s | 86% |
+
+- **With Claude, bloodmap costs 31% less than no tool,** and 42 to 51% less than the other three, with half the tool calls.
+- **With Codex, no tool is cheapest.** bloodmap costs 7% more than that, and 7 to 24% less than the other three. Codex
+  searches and reads several things in each command by itself, which leaves less to save.
+- **bloodmap did not give fuller answers.** With Claude it named the fewest key places, by 1 to 4 points. Every attempt at the question about
+  undo, with both agents, missed the same one of five places.
+- **This is a small test.** With three attempts at six questions, read a difference of a few points or cents as a tie.
+
+Each question: the median cost, and the share of its key places that the answers named.
+
+| Question | Agent | bloodmap | No tool | Serena | CodeGraph | codebase-memory |
+|---|---|--:|--:|--:|--:|--:|
+| freehand: how is a long conversation shortened? | Claude | $0.084, 100% | $0.108, 95% | $0.147, 95% | $0.157, 95% | $0.194, 100% |
+|  | Codex | $0.139, 86% | $0.116, 86% | $0.139, 86% | $0.157, 86% | $0.173, 86% |
+| freehand: how does undo restore files? | Claude | $0.071, 80% | $0.168, 100% | $0.160, 100% | $0.164, 93% | $0.192, 100% |
+|  | Codex | $0.114, 80% | $0.139, 100% | $0.154, 87% | $0.171, 93% | $0.200, 100% |
+| loopforge: how does a schedule start a run? | Claude | $0.190, 67% | $0.180, 71% | $0.222, 71% | $0.298, 58% | $0.267, 67% |
+|  | Codex | $0.215, 67% | $0.171, 62% | $0.174, 62% | $0.201, 67% | $0.236, 71% |
+| loopforge: who is affected by a new parameter? | Claude | $0.065, 100% | $0.066, 100% | $0.114, 100% | $0.139, 100% | $0.150, 100% |
+|  | Codex | $0.085, 100% | $0.085, 100% | $0.107, 100% | $0.117, 100% | $0.137, 100% |
+| deepseek-harness: how does an MCP call reach its server? | Claude | $0.109, 100% | $0.191, 94% | $0.193, 89% | $0.217, 100% | $0.221, 94% |
+|  | Codex | $0.170, 78% | $0.158, 67% | $0.188, 67% | $0.165, 72% | $0.201, 67% |
+| deepseek-harness: what happens when a task is delegated? | Claude | $0.075, 96% | $0.148, 100% | $0.184, 100% | $0.222, 100% | $0.194, 100% |
+|  | Codex | $0.172, 100% | $0.171, 96% | $0.201, 92% | $0.193, 100% | $0.238, 92% |
+
+| First index | bloodmap | codebase-memory-mcp | Serena | CodeGraph |
+|---|--:|--:|--:|--:|
+| freehand (Python) | 0.4 s | 9.1 s | 22 s | 19 s |
+| loopforge (Go) | 2.2 s | 78 s | 232 s | 567 s |
+| deepseek-harness (TypeScript) | 7.7 s | 155 s | 125 s | 401 s |
+
+### How it was done
+
+- **Each tool had its full default setup:** what its installer turns on, or its documentation recommends, including hooks, skills
+  and instructions. Our first attempts left some of those out for the other three. We threw those attempts away and ran them again.
+- **A place counts** when the answer has its name, and its line within two. Names and lines are matched by a script, so
+  this says nothing about how well an answer explains. After seeing the answers we changed one rule for every tool: a name that the question itself gives need not
+  be repeated.
+- **Agents:** Claude Code 2.1.354 with Sonnet 5.6, and Codex 0.179.0 with gpt-6.3-astra at low effort, on 2026-12-24. Other models and
+  settings may well turn out differently.
+- **Costs** are at API prices. Claude Code reports its own. Codex reports tokens, which we priced at $8, $0.40 and $40 for a
+  million input, cached and output tokens. Those prices are from third-party lists, not from OpenAI's own page.
+- **Tools:** bloodmap built from the source of 0.2.0, CodeGraph 1.6.7, codebase-memory-mcp 0.13.0 and Serena 2.1.0. Indexes were built beforehand and
+  are not part of the cost or time. Several attempts ran at once, so times are rough.
+- **We make one of these tools.** The [script](bench/agents.py), the [questions](bench/agent_tasks.py) with their key places, and [every
+  attempt's figures](bench/agents.json) are here to check. The script also has seven questions we used while improving bloodmap. They are not counted here.
 
 ## macOS
 

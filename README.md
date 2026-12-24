@@ -102,9 +102,20 @@ Measured on a shared 6-CPU VPS running Linux. There are [figures for a Mac](BENC
 Every command first checks each file for changes, which is most of its time in a large repository. The goal of re-indexing home-assistant within 15 ms is **not met**.
 [BENCHMARKS.md](BENCHMARKS.md) has all ten repositories, the method and the misses.
 
-**Does it make an agent cheaper?** Sometimes. We gave Claude Code five tasks with and without bloodmap. It cost 37%
-less on one, a big exploration of Cargo, and about the same or more on the other four.
-[See all five](BENCHMARKS.md#with-a-real-agent).
+## With a real agent
+
+Six questions about code that bloodmap was not tuned on, three attempts each, with every tool in its default setup:
+
+| | Claude Code | Key places named | Codex | Key places named |
+|---|--:|--:|--:|--:|
+| **bloodmap** | $0.59 | 90% | $0.89 | 85% |
+| No tool | $0.86 | 93% | $0.84 | 85% |
+| Serena | $1.02 | 92% | $0.96 | 82% |
+| CodeGraph | $1.20 | 91% | $1.00 | 86% |
+| codebase-memory-mcp | $1.22 | 94% | $1.18 | 86% |
+
+It cost less than the other three tools with both agents. With Codex, using no tool cost less still, and with Claude its answers were
+slightly less complete. [Every question, and how we asked](BENCHMARKS.md#with-a-real-agent).
 
 ## What to know before relying on it
 

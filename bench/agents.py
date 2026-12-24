@@ -7,16 +7,23 @@
     python3 bench/agents.py report <dir> [results.json]              the table, and the results as JSON
 
 Agents: claude, codex. Arms: none, bloodmap, codegraph, cbm (codebase-memory-mcp), serena.
-Put the tools, or links to them, in <dir>/tools: `bloodmap`, `codegraph`, `codebase-memory-mcp`, `serena`.
-Go repositories also need `go` and `gopls` there, for Serena.
+Put the tools, or links to them, in <dir>/tools: `bloodmap`, `codegraph`, `codebase-memory-mcp`, `serena`,
+`serena-hooks`. Go repositories also need `go` and `gopls` there, for Serena.
 
 `run` uses your Claude and Codex accounts, and starts Codex WITHOUT its sandbox, so give it only
 clones you can throw away. Every transcript is kept in <dir>/runs; attempts already there are skipped.
 
-Each arm gets the same agent, model, built-in tools and question. A tool is set up the way its own
-documentation says: bloodmap and CodeGraph as a command plus the instructions they write into AGENTS.md,
-CodeGraph, codebase-memory-mcp and Serena as MCP servers. Optional extras, such as hooks that rewrite the
-agent's own commands, are left out for all. Indexes are built before any attempt.
+Each arm gets the same agent, model, built-in tools and question, and each tool everything that its own
+installer sets up by default, or that its documentation recommends:
+
+    bloodmap              the command, and what `bloodmap init` writes into AGENTS.md
+    CodeGraph             the MCP server, what `codegraph install` writes into AGENTS.md, and its prompt hook
+    codebase-memory-mcp   the MCP server, its hooks for the start of a session and for searches, and its skill
+    Serena                the MCP server, and for Codex the hook its documentation recommends
+
+Two of these are copied by hand from what the installers write: <dir>/codegraph-instructions.md and
+<dir>/cbm-skill.md. Indexes are built before any attempt. codebase-memory-mcp's hooks need its background
+process: start it first with `HOME=<dir>/home <dir>/tools/codebase-memory-mcp daemon start`.
 """
 import collections, json, os, pathlib, re, shutil, statistics as st, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
@@ -91,6 +98,25 @@ def instructions(d, arm):
     return ""
 
 
+def hooks(d, arm, agent):
+    """The hooks an arm's installer sets up: by event, what they match and the command they run."""
+    def script(name, command):
+        # The agent runs hooks with its own home, but the index is in the tool's.
+        at, env = d / "tools" / name, tool_env(d, arm)
+        text = "#!/bin/sh\n" + "".join(f"export {k}='{v}'\n" for k, v in env.items() if k != "PATH") + f"exec {command}\n"
+        if not at.exists():
+            at.write_text(text)
+            at.chmod(0o755)
+        return str(at)
+    if arm == "codegraph": return {"UserPromptSubmit": [("", script("codegraph-hook", f"'{d}/tools/codegraph' prompt-hook"))]}
+    if arm == "cbm":
+        run = script("cbm-hook", f"'{d}/tools/codebase-memory-mcp' hook-augment")
+        if agent == "codex": return {"SessionStart": [("startup", run)], "PreToolUse": [("Bash", run)]}
+        return {"SessionStart": [("startup", run)], "PreToolUse": [("Grep|Glob|Bash", run)], "PostToolUse": [("Read|mcp__.*codebase-memory-mcp__.*", run)]}
+    if arm == "serena" and agent == "codex": return {"SessionStart": [("startup", script("serena-hook", f"'{d}/tools/serena-hooks' activate --client=codex"))]}
+    return {}
+
+
 def attempt(job):
     d, agent, arm, task, k = job
     path = d / "runs" / f"{task}.{agent}.{arm}.{k}.jsonl"
@@ -102,14 +128,20 @@ def attempt(job):
         own.mkdir(parents=True, exist_ok=True)
         if not (own / arm).exists(): (own / arm).symlink_to(d / "tools" / arm)
         env["PATH"] = f"{own}:{env['PATH']}"
-    mcp, extra = server(d, arm, agent, repo), instructions(d, arm)
+    mcp, extra, hook = server(d, arm, agent, repo), instructions(d, arm), hooks(d, arm, agent)
+    if arm == "cbm":
+        for skills in (".claude", ".agents"):
+            skill = repo / skills / "skills/codebase-memory/SKILL.md"
+            skill.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(d / "cbm-skill.md", skill)
     if agent == "claude":
         tools = "Bash,Read,Edit,Write,Grep,Glob"
         c = ["claude", "-p", question, "--model", CLAUDE, "--setting-sources", "project", "--strict-mcp-config", "--no-session-persistence", "--output-format", "stream-json", "--verbose", "--max-budget-usd", "2"]
         if extra: c += ["--append-system-prompt", extra]
         if mcp:
             c += ["--mcp-config", json.dumps({"mcpServers": {mcp[0]: {"command": str(mcp[1]), "args": mcp[2], "env": tool_env(d, arm)}}})]
-            tools += ",ToolSearch"
+            tools += ",ToolSearch" + (",Skill" if arm == "cbm" else "")
+        if hook: c += ["--settings", json.dumps({"hooks": {on: [{"matcher": m, "hooks": [{"type": "command", "command": run, "timeout": 60}]} for m, run in v] for on, v in hook.items()}})]
         c += ["--tools", tools, "--allowedTools", tools + (f",mcp__{mcp[0]}" if mcp else "")]
     else:
         c = ["codex", "exec", "--json", "--ephemeral", "--ignore-user-config", "-m", CODEX, "-c", f'model_reasoning_effort="{EFFORT}"', "-c", 'approval_policy="never"', "-s", "danger-full-access"]
@@ -118,6 +150,10 @@ def attempt(job):
             n = "mcp_servers." + mcp[0].replace("-", "_")
             c += ["-c", f"{n}.command={json.dumps(str(mcp[1]))}", "-c", f"{n}.args={json.dumps(mcp[2])}", "-c", f"{n}.startup_timeout_sec=120"]
             for a, b in tool_env(d, arm).items(): c += ["-c", f"{n}.env.{a}={json.dumps(b)}"]
+        if hook: c.append("--dangerously-bypass-hook-trust")
+        for on, v in hook.items():
+            # Codex reads these as TOML. A JSON string is also a TOML string.
+            c += ["-c", f"hooks.{on}=[" + ", ".join(f"{{matcher={json.dumps(m)}, hooks=[{{type=\"command\", command={json.dumps(run)}, timeout=60}}]}}" for m, run in v) + "]"]
         c.append(question)
     a = time.time()
     try:

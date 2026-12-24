@@ -1,148 +1,1986 @@
 {
- "models": [
-  "claude-haiku-5-5",
-  "claude-sonnet-5-6"
- ],
- "tasks": {
-  "cargo-explore": {
-   "without": {
-    "runs": 3,
-    "usd": 0.272,
-    "calls": 14,
-    "bloodmap_calls": 0,
-    "seconds": 37.27,
-    "input_tokens": 224123,
-    "usd_each": [
-     0.24,
-     0.272,
-     0.278
-    ]
-   },
-   "with": {
-    "runs": 3,
-    "usd": 0.171,
-    "calls": 6,
-    "bloodmap_calls": 3,
-    "seconds": 30.828,
-    "input_tokens": 137703,
-    "usd_each": [
-     0.171,
-     0.171,
-     0.184
-    ]
-   }
+ "index": {
+  "bloodmap freehand": {
+   "seconds": 0.39,
+   "peak_mb": 25,
+   "code": 0
   },
-  "django-explore": {
-   "without": {
-    "runs": 3,
-    "usd": 0.159,
-    "calls": 9,
-    "bloodmap_calls": 0,
-    "seconds": 26.53,
-    "input_tokens": 106111,
-    "usd_each": [
-     0.158,
-     0.159,
-     0.169
-    ]
-   },
-   "with": {
-    "runs": 3,
-    "usd": 0.176,
-    "calls": 6,
-    "bloodmap_calls": 1,
-    "seconds": 33.996,
-    "input_tokens": 129002,
-    "usd_each": [
-     0.137,
-     0.176,
-     0.197
-    ]
-   }
+  "codegraph freehand": {
+   "seconds": 19.12,
+   "peak_mb": 952,
+   "code": 0
   },
-  "hono-explore": {
-   "without": {
-    "runs": 3,
-    "usd": 0.105,
-    "calls": 3,
-    "bloodmap_calls": 0,
-    "seconds": 20.407,
-    "input_tokens": 49327,
-    "usd_each": [
-     0.091,
-     0.105,
-     0.136
-    ]
-   },
-   "with": {
-    "runs": 3,
-    "usd": 0.133,
-    "calls": 5,
-    "bloodmap_calls": 1,
-    "seconds": 24.465,
-    "input_tokens": 84666,
-    "usd_each": [
-     0.115,
-     0.133,
-     0.136
-    ]
-   }
+  "cbm freehand": {
+   "seconds": 9.08,
+   "peak_mb": 16,
+   "code": 0
   },
-  "django-impact": {
-   "without": {
-    "runs": 3,
-    "usd": 0.06,
-    "calls": 3,
-    "bloodmap_calls": 0,
-    "seconds": 17.49,
-    "input_tokens": 49078,
-    "usd_each": [
-     0.048,
-     0.06,
-     0.065
-    ]
-   },
-   "with": {
-    "runs": 3,
-    "usd": 0.062,
-    "calls": 4,
-    "bloodmap_calls": 1,
-    "seconds": 20.716,
-    "input_tokens": 49752,
-    "usd_each": [
-     0.058,
-     0.062,
-     0.064
-    ]
-   }
+  "serena freehand": {
+   "seconds": 22.36,
+   "peak_mb": 187,
+   "code": 0
   },
-  "hono-edit": {
-   "without": {
-    "runs": 3,
-    "usd": 0.054,
-    "calls": 6,
-    "bloodmap_calls": 0,
-    "seconds": 13.575,
-    "input_tokens": 45253,
-    "usd_each": [
-     0.043,
-     0.054,
-     0.064
-    ]
-   },
-   "with": {
-    "runs": 3,
-    "usd": 0.058,
-    "calls": 4,
-    "bloodmap_calls": 2,
-    "seconds": 13.181,
-    "input_tokens": 48705,
-    "usd_each": [
-     0.05,
-     0.058,
-     0.066
-    ]
-   }
+  "bloodmap loopforge": {
+   "seconds": 2.16,
+   "peak_mb": 83,
+   "code": 0
+  },
+  "codegraph loopforge": {
+   "seconds": 567.3,
+   "peak_mb": 4878,
+   "code": 0
+  },
+  "cbm loopforge": {
+   "seconds": 78.03,
+   "peak_mb": 16,
+   "code": 0
+  },
+  "serena loopforge": {
+   "seconds": 232.12,
+   "peak_mb": 1517,
+   "code": 0
+  },
+  "bloodmap deepseek-harness": {
+   "seconds": 7.69,
+   "peak_mb": 140,
+   "code": 0
+  },
+  "codegraph deepseek-harness": {
+   "seconds": 400.73,
+   "peak_mb": 6477,
+   "code": 0
+  },
+  "cbm deepseek-harness": {
+   "seconds": 154.61,
+   "peak_mb": 16,
+   "code": 0
+  },
+  "serena deepseek-harness": {
+   "seconds": 124.93,
+   "peak_mb": 2181,
+   "code": 0
   }
- }
+ },
+ "runs": [
+  {
+   "agent": "claude",
+   "task": "await",
+   "arm": "bloodmap",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.0631,
+     "calls": 2,
+     "own": 2,
+     "code": 0,
+     "seconds": 16.4,
+     "right": 1.0
+    },
+    {
+     "usd": 0.0651,
+     "calls": 2,
+     "own": 2,
+     "code": 0,
+     "seconds": 16.8,
+     "right": 1.0
+    },
+    {
+     "usd": 0.0645,
+     "calls": 2,
+     "own": 2,
+     "code": 0,
+     "seconds": 16.5,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "await",
+   "arm": "cbm",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.0881,
+     "calls": 2,
+     "own": 0,
+     "code": 0,
+     "seconds": 30.2,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1502,
+     "calls": 7,
+     "own": 1,
+     "code": 0,
+     "seconds": 30.2,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1616,
+     "calls": 6,
+     "own": 1,
+     "code": 0,
+     "seconds": 25.0,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "await",
+   "arm": "codegraph",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1389,
+     "calls": 3,
+     "own": 1,
+     "code": 0,
+     "seconds": 52.5,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1108,
+     "calls": 4,
+     "own": 1,
+     "code": 0,
+     "seconds": 24.5,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1463,
+     "calls": 3,
+     "own": 1,
+     "code": 0,
+     "seconds": 24.0,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "await",
+   "arm": "none",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.0754,
+     "calls": 2,
+     "own": 0,
+     "code": 0,
+     "seconds": 18.7,
+     "right": 1.0
+    },
+    {
+     "usd": 0.058,
+     "calls": 2,
+     "own": 0,
+     "code": 0,
+     "seconds": 17.7,
+     "right": 1.0
+    },
+    {
+     "usd": 0.0664,
+     "calls": 2,
+     "own": 0,
+     "code": 0,
+     "seconds": 19.1,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "await",
+   "arm": "serena",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.133,
+     "calls": 5,
+     "own": 4,
+     "code": 0,
+     "seconds": 45.4,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1053,
+     "calls": 3,
+     "own": 0,
+     "code": 0,
+     "seconds": 22.6,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1137,
+     "calls": 5,
+     "own": 4,
+     "code": 0,
+     "seconds": 40.3,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "compact",
+   "arm": "bloodmap",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.0886,
+     "calls": 4,
+     "own": 4,
+     "code": 0,
+     "seconds": 15.3,
+     "right": 1.0
+    },
+    {
+     "usd": 0.0822,
+     "calls": 3,
+     "own": 3,
+     "code": 0,
+     "seconds": 16.7,
+     "right": 1.0
+    },
+    {
+     "usd": 0.0842,
+     "calls": 4,
+     "own": 4,
+     "code": 0,
+     "seconds": 18.1,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "compact",
+   "arm": "cbm",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.2028,
+     "calls": 9,
+     "own": 3,
+     "code": 0,
+     "seconds": 26.2,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1808,
+     "calls": 6,
+     "own": 2,
+     "code": 0,
+     "seconds": 27.2,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1935,
+     "calls": 6,
+     "own": 2,
+     "code": 0,
+     "seconds": 29.0,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "compact",
+   "arm": "codegraph",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1622,
+     "calls": 7,
+     "own": 2,
+     "code": 0,
+     "seconds": 29.8,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1567,
+     "calls": 5,
+     "own": 2,
+     "code": 0,
+     "seconds": 24.1,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1544,
+     "calls": 6,
+     "own": 2,
+     "code": 0,
+     "seconds": 27.8,
+     "right": 0.857
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "compact",
+   "arm": "none",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.108,
+     "calls": 7,
+     "own": 0,
+     "code": 0,
+     "seconds": 21.6,
+     "right": 1.0
+    },
+    {
+     "usd": 0.0987,
+     "calls": 9,
+     "own": 0,
+     "code": 0,
+     "seconds": 20.8,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1091,
+     "calls": 9,
+     "own": 0,
+     "code": 0,
+     "seconds": 22.8,
+     "right": 0.857
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "compact",
+   "arm": "serena",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1473,
+     "calls": 6,
+     "own": 4,
+     "code": 0,
+     "seconds": 29.0,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1324,
+     "calls": 6,
+     "own": 4,
+     "code": 0,
+     "seconds": 29.3,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1534,
+     "calls": 7,
+     "own": 4,
+     "code": 0,
+     "seconds": 33.1,
+     "right": 0.857
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "delegate",
+   "arm": "bloodmap",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1656,
+     "calls": 8,
+     "own": 8,
+     "code": 0,
+     "seconds": 37.1,
+     "right": 0.875
+    },
+    {
+     "usd": 0.0735,
+     "calls": 3,
+     "own": 3,
+     "code": 0,
+     "seconds": 57.5,
+     "right": 1.0
+    },
+    {
+     "usd": 0.0746,
+     "calls": 3,
+     "own": 3,
+     "code": 0,
+     "seconds": 28.7,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "delegate",
+   "arm": "cbm",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1666,
+     "calls": 7,
+     "own": 1,
+     "code": 0,
+     "seconds": 64.2,
+     "right": 1.0
+    },
+    {
+     "usd": 0.2114,
+     "calls": 10,
+     "own": 3,
+     "code": 0,
+     "seconds": 48.7,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1942,
+     "calls": 8,
+     "own": 1,
+     "code": 0,
+     "seconds": 38.3,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "delegate",
+   "arm": "codegraph",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.2218,
+     "calls": 8,
+     "own": 3,
+     "code": 0,
+     "seconds": 93.7,
+     "right": 1.0
+    },
+    {
+     "usd": 0.2013,
+     "calls": 5,
+     "own": 3,
+     "code": 0,
+     "seconds": 30.8,
+     "right": 1.0
+    },
+    {
+     "usd": 0.2507,
+     "calls": 10,
+     "own": 3,
+     "code": 0,
+     "seconds": 34.5,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "delegate",
+   "arm": "none",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1479,
+     "calls": 7,
+     "own": 0,
+     "code": 0,
+     "seconds": 31.6,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1881,
+     "calls": 12,
+     "own": 0,
+     "code": 0,
+     "seconds": 65.6,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1392,
+     "calls": 7,
+     "own": 0,
+     "code": 0,
+     "seconds": 134.2,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "delegate",
+   "arm": "serena",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1839,
+     "calls": 15,
+     "own": 10,
+     "code": 0,
+     "seconds": 399.0,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1871,
+     "calls": 15,
+     "own": 12,
+     "code": 0,
+     "seconds": 64.2,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1388,
+     "calls": 8,
+     "own": 7,
+     "code": 0,
+     "seconds": 47.3,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "mcp",
+   "arm": "bloodmap",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.0748,
+     "calls": 2,
+     "own": 2,
+     "code": 0,
+     "seconds": 62.0,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1089,
+     "calls": 4,
+     "own": 4,
+     "code": 0,
+     "seconds": 76.0,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1325,
+     "calls": 4,
+     "own": 3,
+     "code": 0,
+     "seconds": 111.6,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "mcp",
+   "arm": "cbm",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.2268,
+     "calls": 9,
+     "own": 2,
+     "code": 0,
+     "seconds": 80.3,
+     "right": 1.0
+    },
+    {
+     "usd": 0.2202,
+     "calls": 7,
+     "own": 1,
+     "code": 0,
+     "seconds": 56.1,
+     "right": 0.833
+    },
+    {
+     "usd": 0.221,
+     "calls": 8,
+     "own": 1,
+     "code": 0,
+     "seconds": 34.0,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "mcp",
+   "arm": "codegraph",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.2172,
+     "calls": 8,
+     "own": 3,
+     "code": 0,
+     "seconds": 113.7,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1741,
+     "calls": 6,
+     "own": 2,
+     "code": 0,
+     "seconds": 34.4,
+     "right": 1.0
+    },
+    {
+     "usd": 0.2553,
+     "calls": 7,
+     "own": 2,
+     "code": 0,
+     "seconds": 44.2,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "mcp",
+   "arm": "none",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.191,
+     "calls": 6,
+     "own": 0,
+     "code": 0,
+     "seconds": 62.3,
+     "right": 1.0
+    },
+    {
+     "usd": 0.2291,
+     "calls": 8,
+     "own": 0,
+     "code": 0,
+     "seconds": 62.9,
+     "right": 0.833
+    },
+    {
+     "usd": 0.1815,
+     "calls": 7,
+     "own": 0,
+     "code": 0,
+     "seconds": 38.2,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "mcp",
+   "arm": "serena",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.2309,
+     "calls": 10,
+     "own": 7,
+     "code": 0,
+     "seconds": 118.8,
+     "right": 0.833
+    },
+    {
+     "usd": 0.1837,
+     "calls": 8,
+     "own": 5,
+     "code": 0,
+     "seconds": 74.2,
+     "right": 0.833
+    },
+    {
+     "usd": 0.193,
+     "calls": 7,
+     "own": 6,
+     "code": 0,
+     "seconds": 35.2,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "schedule",
+   "arm": "bloodmap",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.2085,
+     "calls": 9,
+     "own": 9,
+     "code": 0,
+     "seconds": 45.6,
+     "right": 0.625
+    },
+    {
+     "usd": 0.1596,
+     "calls": 7,
+     "own": 6,
+     "code": 0,
+     "seconds": 35.9,
+     "right": 0.75
+    },
+    {
+     "usd": 0.1896,
+     "calls": 5,
+     "own": 5,
+     "code": 0,
+     "seconds": 40.5,
+     "right": 0.625
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "schedule",
+   "arm": "cbm",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1854,
+     "calls": 8,
+     "own": 2,
+     "code": 0,
+     "seconds": 47.1,
+     "right": 0.625
+    },
+    {
+     "usd": 0.2674,
+     "calls": 13,
+     "own": 1,
+     "code": 0,
+     "seconds": 35.3,
+     "right": 0.75
+    },
+    {
+     "usd": 0.2873,
+     "calls": 12,
+     "own": 2,
+     "code": 0,
+     "seconds": 39.6,
+     "right": 0.625
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "schedule",
+   "arm": "codegraph",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.2984,
+     "calls": 10,
+     "own": 5,
+     "code": 0,
+     "seconds": 73.3,
+     "right": 0.5
+    },
+    {
+     "usd": 0.2585,
+     "calls": 11,
+     "own": 3,
+     "code": 0,
+     "seconds": 34.4,
+     "right": 0.5
+    },
+    {
+     "usd": 0.3064,
+     "calls": 7,
+     "own": 5,
+     "code": 0,
+     "seconds": 37.1,
+     "right": 0.75
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "schedule",
+   "arm": "none",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1857,
+     "calls": 13,
+     "own": 0,
+     "code": 0,
+     "seconds": 42.4,
+     "right": 0.625
+    },
+    {
+     "usd": 0.1765,
+     "calls": 7,
+     "own": 0,
+     "code": 0,
+     "seconds": 35.4,
+     "right": 0.875
+    },
+    {
+     "usd": 0.1802,
+     "calls": 11,
+     "own": 0,
+     "code": 0,
+     "seconds": 42.1,
+     "right": 0.625
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "schedule",
+   "arm": "serena",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.2893,
+     "calls": 12,
+     "own": 10,
+     "code": 0,
+     "seconds": 72.0,
+     "right": 0.75
+    },
+    {
+     "usd": 0.1955,
+     "calls": 13,
+     "own": 7,
+     "code": 0,
+     "seconds": 66.4,
+     "right": 0.75
+    },
+    {
+     "usd": 0.2217,
+     "calls": 12,
+     "own": 10,
+     "code": 0,
+     "seconds": 80.8,
+     "right": 0.625
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "undo",
+   "arm": "bloodmap",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.0713,
+     "calls": 2,
+     "own": 2,
+     "code": 0,
+     "seconds": 15.4,
+     "right": 0.8
+    },
+    {
+     "usd": 0.0813,
+     "calls": 5,
+     "own": 4,
+     "code": 0,
+     "seconds": 23.1,
+     "right": 0.8
+    },
+    {
+     "usd": 0.0669,
+     "calls": 2,
+     "own": 2,
+     "code": 0,
+     "seconds": 20.4,
+     "right": 0.8
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "undo",
+   "arm": "cbm",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.176,
+     "calls": 6,
+     "own": 1,
+     "code": 0,
+     "seconds": 32.0,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1916,
+     "calls": 7,
+     "own": 2,
+     "code": 0,
+     "seconds": 29.1,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1958,
+     "calls": 9,
+     "own": 3,
+     "code": 0,
+     "seconds": 32.3,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "undo",
+   "arm": "codegraph",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1628,
+     "calls": 4,
+     "own": 3,
+     "code": 0,
+     "seconds": 26.7,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1637,
+     "calls": 7,
+     "own": 2,
+     "code": 0,
+     "seconds": 28.7,
+     "right": 1.0
+    },
+    {
+     "usd": 0.2026,
+     "calls": 9,
+     "own": 2,
+     "code": 0,
+     "seconds": 31.2,
+     "right": 0.8
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "undo",
+   "arm": "none",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1636,
+     "calls": 12,
+     "own": 0,
+     "code": 0,
+     "seconds": 30.2,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1696,
+     "calls": 7,
+     "own": 0,
+     "code": 0,
+     "seconds": 32.0,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1678,
+     "calls": 6,
+     "own": 0,
+     "code": 0,
+     "seconds": 28.5,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "claude",
+   "task": "undo",
+   "arm": "serena",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1597,
+     "calls": 7,
+     "own": 6,
+     "code": 0,
+     "seconds": 38.7,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1547,
+     "calls": 7,
+     "own": 5,
+     "code": 0,
+     "seconds": 46.2,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1674,
+     "calls": 8,
+     "own": 7,
+     "code": 0,
+     "seconds": 42.7,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "await",
+   "arm": "bloodmap",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.085,
+     "calls": 3,
+     "own": 2,
+     "code": 0,
+     "seconds": 29.5,
+     "right": 1.0
+    },
+    {
+     "usd": 0.0894,
+     "calls": 3,
+     "own": 2,
+     "code": 0,
+     "seconds": 31.5,
+     "right": 1.0
+    },
+    {
+     "usd": 0.0851,
+     "calls": 3,
+     "own": 1,
+     "code": 0,
+     "seconds": 29.3,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "await",
+   "arm": "cbm",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1183,
+     "calls": 9,
+     "own": 5,
+     "code": 0,
+     "seconds": 39.2,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1508,
+     "calls": 10,
+     "own": 5,
+     "code": 0,
+     "seconds": 46.0,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1372,
+     "calls": 10,
+     "own": 6,
+     "code": 0,
+     "seconds": 49.6,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "await",
+   "arm": "codegraph",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.117,
+     "calls": 2,
+     "own": 0,
+     "code": 0,
+     "seconds": 37.8,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1169,
+     "calls": 2,
+     "own": 0,
+     "code": 0,
+     "seconds": 38.1,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1128,
+     "calls": 2,
+     "own": 0,
+     "code": 0,
+     "seconds": 32.6,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "await",
+   "arm": "none",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.0868,
+     "calls": 2,
+     "own": 0,
+     "code": 0,
+     "seconds": 26.7,
+     "right": 1.0
+    },
+    {
+     "usd": 0.0794,
+     "calls": 2,
+     "own": 0,
+     "code": 0,
+     "seconds": 27.0,
+     "right": 1.0
+    },
+    {
+     "usd": 0.0852,
+     "calls": 2,
+     "own": 0,
+     "code": 0,
+     "seconds": 30.3,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "await",
+   "arm": "serena",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1211,
+     "calls": 3,
+     "own": 1,
+     "code": 0,
+     "seconds": 36.5,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1067,
+     "calls": 4,
+     "own": 2,
+     "code": 0,
+     "seconds": 37.0,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1028,
+     "calls": 4,
+     "own": 1,
+     "code": 0,
+     "seconds": 45.2,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "compact",
+   "arm": "bloodmap",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1388,
+     "calls": 5,
+     "own": 4,
+     "code": 0,
+     "seconds": 39.3,
+     "right": 0.857
+    },
+    {
+     "usd": 0.1323,
+     "calls": 3,
+     "own": 3,
+     "code": 0,
+     "seconds": 33.2,
+     "right": 0.857
+    },
+    {
+     "usd": 0.1399,
+     "calls": 5,
+     "own": 4,
+     "code": 0,
+     "seconds": 41.4,
+     "right": 0.857
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "compact",
+   "arm": "cbm",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1633,
+     "calls": 9,
+     "own": 6,
+     "code": 0,
+     "seconds": 58.3,
+     "right": 0.857
+    },
+    {
+     "usd": 0.1726,
+     "calls": 9,
+     "own": 6,
+     "code": 0,
+     "seconds": 49.1,
+     "right": 0.857
+    },
+    {
+     "usd": 0.1831,
+     "calls": 11,
+     "own": 7,
+     "code": 0,
+     "seconds": 54.9,
+     "right": 0.857
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "compact",
+   "arm": "codegraph",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1525,
+     "calls": 3,
+     "own": 1,
+     "code": 0,
+     "seconds": 52.6,
+     "right": 0.857
+    },
+    {
+     "usd": 0.1566,
+     "calls": 3,
+     "own": 1,
+     "code": 0,
+     "seconds": 38.8,
+     "right": 0.857
+    },
+    {
+     "usd": 0.1645,
+     "calls": 4,
+     "own": 1,
+     "code": 0,
+     "seconds": 40.4,
+     "right": 0.857
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "compact",
+   "arm": "none",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1159,
+     "calls": 4,
+     "own": 0,
+     "code": 0,
+     "seconds": 46.1,
+     "right": 0.857
+    },
+    {
+     "usd": 0.117,
+     "calls": 4,
+     "own": 0,
+     "code": 0,
+     "seconds": 36.4,
+     "right": 0.857
+    },
+    {
+     "usd": 0.1103,
+     "calls": 4,
+     "own": 0,
+     "code": 0,
+     "seconds": 36.5,
+     "right": 0.857
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "compact",
+   "arm": "serena",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1602,
+     "calls": 5,
+     "own": 1,
+     "code": 0,
+     "seconds": 59.6,
+     "right": 0.857
+    },
+    {
+     "usd": 0.1383,
+     "calls": 6,
+     "own": 2,
+     "code": 0,
+     "seconds": 43.8,
+     "right": 0.857
+    },
+    {
+     "usd": 0.1385,
+     "calls": 5,
+     "own": 1,
+     "code": 0,
+     "seconds": 43.0,
+     "right": 0.857
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "delegate",
+   "arm": "bloodmap",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1721,
+     "calls": 8,
+     "own": 1,
+     "code": 0,
+     "seconds": 105.5,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1717,
+     "calls": 8,
+     "own": 1,
+     "code": 0,
+     "seconds": 53.7,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1414,
+     "calls": 5,
+     "own": 5,
+     "code": 0,
+     "seconds": 355.9,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "delegate",
+   "arm": "cbm",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.2559,
+     "calls": 17,
+     "own": 9,
+     "code": 0,
+     "seconds": 140.7,
+     "right": 0.875
+    },
+    {
+     "usd": 0.2267,
+     "calls": 14,
+     "own": 7,
+     "code": 0,
+     "seconds": 70.2,
+     "right": 1.0
+    },
+    {
+     "usd": 0.2377,
+     "calls": 21,
+     "own": 7,
+     "code": 0,
+     "seconds": 143.8,
+     "right": 0.875
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "delegate",
+   "arm": "codegraph",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.204,
+     "calls": 7,
+     "own": 0,
+     "code": 0,
+     "seconds": 117.7,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1825,
+     "calls": 6,
+     "own": 1,
+     "code": 0,
+     "seconds": 58.5,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1926,
+     "calls": 10,
+     "own": 1,
+     "code": 0,
+     "seconds": 141.2,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "delegate",
+   "arm": "none",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1713,
+     "calls": 8,
+     "own": 0,
+     "code": 0,
+     "seconds": 53.5,
+     "right": 0.875
+    },
+    {
+     "usd": 0.1857,
+     "calls": 8,
+     "own": 0,
+     "code": 0,
+     "seconds": 51.6,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1591,
+     "calls": 7,
+     "own": 0,
+     "code": 0,
+     "seconds": 49.7,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "delegate",
+   "arm": "serena",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.201,
+     "calls": 8,
+     "own": 1,
+     "code": 0,
+     "seconds": 113.4,
+     "right": 0.875
+    },
+    {
+     "usd": 0.1792,
+     "calls": 9,
+     "own": 1,
+     "code": 0,
+     "seconds": 59.0,
+     "right": 0.875
+    },
+    {
+     "usd": 0.2532,
+     "calls": 18,
+     "own": 4,
+     "code": 0,
+     "seconds": 94.9,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "mcp",
+   "arm": "bloodmap",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1807,
+     "calls": 8,
+     "own": 6,
+     "code": 0,
+     "seconds": 64.3,
+     "right": 0.833
+    },
+    {
+     "usd": 0.1701,
+     "calls": 7,
+     "own": 4,
+     "code": 0,
+     "seconds": 50.2,
+     "right": 0.667
+    },
+    {
+     "usd": 0.135,
+     "calls": 5,
+     "own": 4,
+     "code": 0,
+     "seconds": 46.9,
+     "right": 0.833
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "mcp",
+   "arm": "cbm",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1719,
+     "calls": 5,
+     "own": 0,
+     "code": 0,
+     "seconds": 45.8,
+     "right": 0.667
+    },
+    {
+     "usd": 0.2047,
+     "calls": 14,
+     "own": 8,
+     "code": 0,
+     "seconds": 62.0,
+     "right": 0.667
+    },
+    {
+     "usd": 0.2009,
+     "calls": 8,
+     "own": 0,
+     "code": 0,
+     "seconds": 59.9,
+     "right": 0.667
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "mcp",
+   "arm": "codegraph",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1718,
+     "calls": 5,
+     "own": 0,
+     "code": 0,
+     "seconds": 83.3,
+     "right": 0.667
+    },
+    {
+     "usd": 0.165,
+     "calls": 4,
+     "own": 0,
+     "code": 0,
+     "seconds": 50.1,
+     "right": 0.667
+    },
+    {
+     "usd": 0.164,
+     "calls": 4,
+     "own": 0,
+     "code": 0,
+     "seconds": 52.1,
+     "right": 0.833
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "mcp",
+   "arm": "none",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1618,
+     "calls": 6,
+     "own": 0,
+     "code": 0,
+     "seconds": 45.1,
+     "right": 0.667
+    },
+    {
+     "usd": 0.148,
+     "calls": 5,
+     "own": 0,
+     "code": 0,
+     "seconds": 44.3,
+     "right": 0.667
+    },
+    {
+     "usd": 0.1582,
+     "calls": 6,
+     "own": 0,
+     "code": 0,
+     "seconds": 44.6,
+     "right": 0.667
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "mcp",
+   "arm": "serena",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1879,
+     "calls": 7,
+     "own": 1,
+     "code": 0,
+     "seconds": 54.7,
+     "right": 0.667
+    },
+    {
+     "usd": 0.1637,
+     "calls": 7,
+     "own": 2,
+     "code": 0,
+     "seconds": 52.1,
+     "right": 0.667
+    },
+    {
+     "usd": 0.2001,
+     "calls": 7,
+     "own": 1,
+     "code": 0,
+     "seconds": 58.8,
+     "right": 0.667
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "schedule",
+   "arm": "bloodmap",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1873,
+     "calls": 9,
+     "own": 4,
+     "code": 0,
+     "seconds": 47.5,
+     "right": 0.625
+    },
+    {
+     "usd": 0.2147,
+     "calls": 11,
+     "own": 6,
+     "code": 0,
+     "seconds": 64.7,
+     "right": 0.625
+    },
+    {
+     "usd": 0.2247,
+     "calls": 13,
+     "own": 4,
+     "code": 0,
+     "seconds": 70.6,
+     "right": 0.75
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "schedule",
+   "arm": "cbm",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1779,
+     "calls": 8,
+     "own": 0,
+     "code": 0,
+     "seconds": 56.1,
+     "right": 0.625
+    },
+    {
+     "usd": 0.2361,
+     "calls": 14,
+     "own": 6,
+     "code": 0,
+     "seconds": 74.9,
+     "right": 0.875
+    },
+    {
+     "usd": 0.2371,
+     "calls": 16,
+     "own": 8,
+     "code": 0,
+     "seconds": 74.8,
+     "right": 0.625
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "schedule",
+   "arm": "codegraph",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.2085,
+     "calls": 7,
+     "own": 0,
+     "code": 0,
+     "seconds": 70.1,
+     "right": 0.625
+    },
+    {
+     "usd": 0.1987,
+     "calls": 6,
+     "own": 0,
+     "code": 0,
+     "seconds": 66.3,
+     "right": 0.75
+    },
+    {
+     "usd": 0.2012,
+     "calls": 7,
+     "own": 0,
+     "code": 0,
+     "seconds": 56.5,
+     "right": 0.625
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "schedule",
+   "arm": "none",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1581,
+     "calls": 8,
+     "own": 0,
+     "code": 0,
+     "seconds": 45.8,
+     "right": 0.625
+    },
+    {
+     "usd": 0.1706,
+     "calls": 8,
+     "own": 0,
+     "code": 0,
+     "seconds": 51.2,
+     "right": 0.625
+    },
+    {
+     "usd": 0.1832,
+     "calls": 9,
+     "own": 0,
+     "code": 0,
+     "seconds": 56.0,
+     "right": 0.625
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "schedule",
+   "arm": "serena",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1741,
+     "calls": 8,
+     "own": 1,
+     "code": 0,
+     "seconds": 51.6,
+     "right": 0.625
+    },
+    {
+     "usd": 0.191,
+     "calls": 8,
+     "own": 1,
+     "code": 0,
+     "seconds": 53.2,
+     "right": 0.625
+    },
+    {
+     "usd": 0.1622,
+     "calls": 8,
+     "own": 1,
+     "code": 0,
+     "seconds": 57.4,
+     "right": 0.625
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "undo",
+   "arm": "bloodmap",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1117,
+     "calls": 3,
+     "own": 3,
+     "code": 0,
+     "seconds": 28.6,
+     "right": 0.8
+    },
+    {
+     "usd": 0.1143,
+     "calls": 4,
+     "own": 4,
+     "code": 0,
+     "seconds": 31.9,
+     "right": 0.8
+    },
+    {
+     "usd": 0.1142,
+     "calls": 4,
+     "own": 3,
+     "code": 0,
+     "seconds": 39.5,
+     "right": 0.8
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "undo",
+   "arm": "cbm",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1998,
+     "calls": 12,
+     "own": 8,
+     "code": 0,
+     "seconds": 52.2,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1828,
+     "calls": 11,
+     "own": 7,
+     "code": 0,
+     "seconds": 55.1,
+     "right": 1.0
+    },
+    {
+     "usd": 0.2,
+     "calls": 10,
+     "own": 6,
+     "code": 0,
+     "seconds": 57.1,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "undo",
+   "arm": "codegraph",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1765,
+     "calls": 4,
+     "own": 1,
+     "code": 0,
+     "seconds": 39.2,
+     "right": 0.8
+    },
+    {
+     "usd": 0.1712,
+     "calls": 4,
+     "own": 1,
+     "code": 0,
+     "seconds": 37.0,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1355,
+     "calls": 3,
+     "own": 1,
+     "code": 0,
+     "seconds": 33.4,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "undo",
+   "arm": "none",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1217,
+     "calls": 4,
+     "own": 0,
+     "code": 0,
+     "seconds": 46.8,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1486,
+     "calls": 6,
+     "own": 0,
+     "code": 0,
+     "seconds": 39.2,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1393,
+     "calls": 5,
+     "own": 0,
+     "code": 0,
+     "seconds": 36.5,
+     "right": 1.0
+    }
+   ]
+  },
+  {
+   "agent": "codex",
+   "task": "undo",
+   "arm": "serena",
+   "set": "new",
+   "attempts": [
+    {
+     "usd": 0.1648,
+     "calls": 5,
+     "own": 1,
+     "code": 0,
+     "seconds": 44.1,
+     "right": 0.8
+    },
+    {
+     "usd": 0.1461,
+     "calls": 7,
+     "own": 2,
+     "code": 0,
+     "seconds": 42.7,
+     "right": 1.0
+    },
+    {
+     "usd": 0.1545,
+     "calls": 6,
+     "own": 1,
+     "code": 0,
+     "seconds": 44.5,
+     "right": 0.8
+    }
+   ]
+  }
+ ]
 }
