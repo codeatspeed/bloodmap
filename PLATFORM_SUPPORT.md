@@ -70,7 +70,7 @@ did not accept the other spelling. The index now asks the system how the disk sp
 
 [`release-check.yml`](.github/workflows/release-check.yml) installs a release with the script from the website on
 x64 and arm64 Linux, an Apple silicon Mac and an Intel Mac. On each it runs [`bench/smoke.sh`](bench/smoke.sh): every
-command on Django 5.2, and SQLite's integrity check on the index. Version 0.1.0 passed on all four.
+command on Django 5.2, and SQLite's integrity check on the index. Versions 0.1.0 and 0.2.0 passed on all four.
 
 The first Intel build did not: it failed on its first index. On x86-64 macOS, the plain names `fstat`, `lstat` and `fstatat`
 belong to an old interface with a different struct. `scripts/build-release.sh` now names the current ones.
