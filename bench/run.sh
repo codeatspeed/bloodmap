@@ -7,19 +7,20 @@
 # clones you do not work in.
 #
 # With no repositories it uses the six in bench-repos/, cloning any that are missing. Writes
-# bench/results/<repo>.json for each, and prints the table. Stops with an error if a repository
+# bench/results/<repo>.json for each, or bench/results-macos/ on a Mac, and prints the table. Stops with an error if a repository
 # gives no symbols, no edges or no readable source.
 #
 # All times are wall-clock for a whole process, start to exit, unless a column says "answer".
-# Needs bash, git, python3 and GNU time.
+# Needs bash, git and python3, and on Linux GNU time.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 [ $# -ge 1 ] || { sed -n 2,15p "$0"; exit 2; }
 bin=$(realpath "$1"); shift
-time=$(command -v gtime || echo /usr/bin/time)
+mac=; [ "$(uname -s)" != Darwin ] || mac=1
+if [ "$mac" ]; then out=$here/results-macos; else out=$here/results; fi
 results=()
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$here/results"
+mkdir -p "$out"
 
 if [ $# -eq 0 ]; then
   repos=$here/../bench-repos; mkdir -p "$repos"
@@ -36,9 +37,23 @@ anomalyco/blood blood
 LIST
 fi
 
-now() { date +%s%N; }
-# wall <command ...>: runs it quietly and prints its wall time in ms.
-wall() { local a b; a=$(now); "$@" >/dev/null; b=$(now); python3 -c "print(($b - $a) / 1e6)"; }
+if [ "$mac" ]; then
+  # Not every macOS `date` has nanoseconds, so Python runs the command and holds the clock.
+  wall() { python3 -c 'import subprocess as s, sys, time; a = time.perf_counter(); s.run(sys.argv[1:], stdout=s.DEVNULL, check=True); print((time.perf_counter() - a) * 1e3)' "$@"; }
+  # peak <command ...>: runs it, and leaves its wall time in ms and its peak memory in MB in $tmp/cost.
+  peak() {
+    /usr/bin/time -l -o "$tmp/time" "$@" || return
+    awk '$2 == "real" {t = $1 * 1000} /maximum resident/ {m = $1 / 1e6} END {print t, m}' "$tmp/time" >"$tmp/cost"
+  }
+else
+  now() { date +%s%N; }
+  # wall <command ...>: runs it quietly and prints its wall time in ms.
+  wall() { local a b; a=$(now); "$@" >/dev/null; b=$(now); python3 -c "print(($b - $a) / 1e6)"; }
+  peak() {
+    "$(command -v gtime || echo /usr/bin/time)" -v -o "$tmp/time" "$@" || return
+    awk '/Elapsed/ {n = split($NF, t, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + t[i]} /Maximum resident/ {m = $NF / 1000} END {print s * 1000, m}' "$tmp/time" >"$tmp/cost"
+  }
+fi
 stats() { python3 -c 'import statistics as s, sys; x = [float(v) for v in sys.argv[2:]]; print(round(s.mean(x) if sys.argv[1] == "mean" else s.median(x), 1))' "$@"; }
 die() { echo "FAILED: $*" >&2; exit 1; }
 # query <command ...>: the median of 5 runs, as whole-process ms and as the answer alone in ms.
@@ -60,9 +75,9 @@ for repo in "$@"; do
   colds=() peaks=()
   for _ in 1 2 3; do
     rm -rf .bloodmap
-    "$time" -v -o "$tmp/time" "$bin" map --budget 2000 >"$tmp/map" || die "$name: map"
-    peaks+=("$(awk '/Maximum resident/ {print $NF / 1000}' "$tmp/time")")
-    colds+=("$(awk '/Elapsed/ {n = split($NF, t, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + t[i]; print s * 1000}' "$tmp/time")")
+    peak "$bin" map --budget 2000 >"$tmp/map" || die "$name: map"
+    read -r ms mb <"$tmp/cost"
+    colds+=("$ms"); peaks+=("$mb")
   done
   [ -s "$tmp/map" ] || die "$name: empty map"
 
@@ -79,7 +94,8 @@ rows = [p for p, in db.execute(f"SELECT path FROM files WHERE lang IN {code} AND
 for k in range(9): print(rows[(2 * k + 1) * len(rows) // 18])
 PY
   read -r files symbols edges lines db < <(sed -n 1p "$tmp/facts"); symbol=$(sed -n 2p "$tmp/facts")
-  mapfile -t sources < <(tail -n +3 "$tmp/facts")
+  # Not mapfile: the bash that macOS comes with is 3.2.
+  sources=(); while IFS= read -r line; do sources+=("$line"); done < <(tail -n +3 "$tmp/facts")
   [ "$symbols" -gt 0 ] && [ "$edges" -gt 0 ] || die "$name: $symbols symbols, $edges edges"
   for q in sym refs read; do
     "$bin" "$q" "$symbol" >"$tmp/$q" || die "$name: $q $symbol"
@@ -107,7 +123,7 @@ PY
   read -r sym_wall sym_answer < <(query sym "$symbol")
   read -r refs_wall refs_answer < <(query refs "$symbol")
   read -r read_wall read_answer < <(query read "$symbol")
-  python3 - "$here/results/$name.json" <<PY
+  python3 - "$out/$name.json" <<PY
 import json, sys
 json.dump({"name": "$name", "commit": "$(git rev-parse --short HEAD)", "origin": "$(git remote get-url origin | sed 's/.*github.com.//; s/\.git$//')",
   "files": $files, "symbols": $symbols, "edges": $edges, "lines": $lines, "db_mb": $db, "symbol": "$symbol",
@@ -117,11 +133,15 @@ json.dump({"name": "$name", "commit": "$(git rev-parse --short HEAD)", "origin":
   "map_answer_ms": $map_answer, "sym_answer_ms": $sym_answer, "refs_answer_ms": $refs_answer, "read_answer_ms": $read_answer}, open(sys.argv[1], "w"), indent=1)
 PY
   echo "$name done" >&2
-  results+=("$here/results/$name.json")
+  results+=("$out/$name.json")
 done
 
-echo "$(uname -sm), $(nproc) x $(lscpu | sed -n 's/^Model name: *//p' | head -1), $(awk '/MemTotal/ {printf "%.0f GB", $2 / 1e6}' /proc/meminfo) RAM, $(. /etc/os-release; echo "$PRETTY_NAME")"
-echo "binary: $(stat -c %s "$bin") bytes; $("$bin" --version); compiler: $(blood --version 2>/dev/null || echo unknown)"
+if [ "$mac" ]; then
+  echo "$(uname -sm), $(sysctl -n hw.ncpu) x $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.memsize | awk '{printf "%.0f GB", $1 / 2^30}') RAM, macOS $(sw_vers -productVersion)"
+else
+  echo "$(uname -sm), $(nproc) x $(lscpu | sed -n 's/^Model name: *//p' | head -1), $(awk '/MemTotal/ {printf "%.0f GB", $2 / 1e6}' /proc/meminfo) RAM, $(. /etc/os-release; echo "$PRETTY_NAME")"
+fi
+echo "binary: $(($(wc -c <"$bin"))) bytes; $("$bin" --version); compiler: $(blood --version 2>/dev/null || echo unknown)"
 echo
 python3 - "${results[@]}" <<'PY'
 import json, sys
