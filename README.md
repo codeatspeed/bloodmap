@@ -90,8 +90,8 @@ been measured against a reference parser. The counts are in [bench/README.md](be
 | home-assistant/core | 31,887 | 7,537,645 | 3.87 s | 115 ms | 99 ms | 22 ms | 165 MB |
 | torvalds/linux | 97,978 | 45,172,379 | 24.93 s | 191 ms | 144 ms | 12 ms | 946 MB |
 
-Measured on a shared 6-CPU VPS. Every command first checks each file for changes, which is most of its
-time in a large repository. The goal of re-indexing home-assistant within 15 ms is **not met**.
+Measured on a shared 6-CPU VPS running Linux. There are [figures for a Mac](BENCHMARKS.md#macos) too.
+Every command first checks each file for changes, which is most of its time in a large repository. The goal of re-indexing home-assistant within 15 ms is **not met**.
 [BENCHMARKS.md](BENCHMARKS.md) has all ten repositories, the method and the misses.
 
 ## What to know before relying on it
