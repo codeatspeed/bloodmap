@@ -1,0 +1,35 @@
+/// Macs find a file under any case and either Unicode form of its name, but the index has the one
+/// spelling its directory lists. Git and people use others: git on macOS composes accents that the
+/// disk may hold decomposed, and keeps a file's old name when only the case changed.
+namespace bloodmap
+
+pub extern service MacPaths {
+    /// Writes the NUL-terminated `path` as the disk spells it, or returns 0.
+    @target(os: "macos")
+    priv fn realpath(@ptr path: [u8], @ptr mut out: [u8]) -> u64 = "realpath";
+}
+
+/// macOS's own `PATH_MAX`, which is what `realpath` may write.
+priv const REAL_PATH_MAX: u64 = 1024
+
+priv fn real_path(path: str) -> str needs { MacPaths } {
+    let name = std.bytes.Bytes.new()
+    name.push_str(path)
+    name.push_byte(0)
+    let buf = std.bytes.Bytes.new()
+    buf.resize(REAL_PATH_MAX, 0u8)
+    let found = if std.os.target_os() == 1u8 { MacPaths.realpath(name.view_of(), mut buf.slice_mut(0, REAL_PATH_MAX)) } else { 0u64 }
+    if found == 0 { return "" }
+    let len: u64 = 0
+    while len < REAL_PATH_MAX && buf.view_of()[len] != 0 { len += 1 }
+    std.text.from_utf8_lossy(buf.view_range(0, len))
+}
+
+/// `path`, relative to `root`, the way the disk spells it. Unchanged when it does not exist, is
+/// outside `root`, or this is not a Mac.
+pub fn disk_spelling(root: str, path: str) -> str needs { MacPaths } {
+    if std.os.target_os() != 1u8 || path.len() == 0 { return path.clone() }
+    let (top, full) = (real_path(root), real_path("$root/$path"))
+    if top.len() == 0 || !full.starts_with("$top/") { return path.clone() }
+    full[top.len() + 1..full.len()].clone()
+}

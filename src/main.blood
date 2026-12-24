@@ -86,8 +86,8 @@ priv fn absolute(path: str) -> str needs { std.sys.FsSys } fails { Fault } {
 }
 
 /// Runs `a` and returns the exit status.
-priv fn run(a: Args, mut o: Out) -> u8
-    needs { std.sys.Fs, std.sys.FsSys, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys } fails { Fault } {
+priv fn run(mut a: Args, mut o: Out) -> u8
+    needs { std.sys.Fs, std.sys.FsSys, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys, MacPaths } fails { Fault } {
     match a.command {
         "" | "help" => { o.b.push_str(HELP); return 0 }
         "version" => { o.b.push_str("bloodmap $VERSION\n"); return 0 }
@@ -108,6 +108,7 @@ priv fn run(a: Args, mut o: Out) -> u8
         else { o.b.push_str(if changed { "added bloodmap instructions to $name\n" } else { "$name already has them\n" }) }
         return 0
     }
+    a.opt.pkg = disk_spelling(root, a.opt.pkg)
     let force = a.force && a.command == "index"
     loop {
         let ix = open_index(root, force)?
@@ -134,7 +135,7 @@ priv fn run(a: Args, mut o: Out) -> u8
     }
 }
 
-priv fn answer(a: Args, operand: str, mut ix: Index, mut o: Out) -> bool needs { std.sys.Fs, std.sys.Process, std.os.Libc } fails { bsqlite.Error } {
+priv fn answer(a: Args, operand: str, mut ix: Index, mut o: Out) -> bool needs { std.sys.Fs, std.sys.Process, std.os.Libc, MacPaths } fails { bsqlite.Error } {
     let refs_opt = a.opt.clone()
     if !a.limit_set { refs_opt.limit = 100 }
     let sym_opt = a.opt.clone()
@@ -163,18 +164,18 @@ pub fn fault_text(f: Fault) -> str {
 }
 
 pub fn main() needs {} {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.FsSys, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.FsSys, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, MacPaths } {
         std.os.exit(start())
     }
 }
 
-priv fn start() -> u8 needs { std.sys.Fs, std.sys.FsSys, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys } {
+priv fn start() -> u8 needs { std.sys.Fs, std.sys.FsSys, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys, MacPaths } {
     let args = try parse_args(std.os.args())
     match args {
         .Err(e) => { std.sys.Stdio.eprintln("bloodmap: ${fault_text(e)}"); 2 }
         .Ok(a) => {
             let o = Out.new(a.opt.json)
-            let r = try run(a, mut o)
+            let r = try run(mut a, mut o)
             match r {
                 .Err(e) => { std.sys.Stdio.eprintln("bloodmap: ${fault_text(e)}"); 2 }
                 .Ok(code) => {

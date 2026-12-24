@@ -44,7 +44,7 @@ priv fn text(o: Out) -> str { std.text.from_utf8_lossy(o.b.view_of()) }
 
 /// Runs one command against a synced index, the way `run` does.
 priv fn ask(root: str, command: str, operand: str, opt: Options) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys, std.test.Asserts } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys, MacPaths, std.test.Asserts } {
     let opened = try open_index(root, false)
     match move opened {
         .Err(_) => "cannot open the index"
@@ -65,7 +65,7 @@ priv fn ask(root: str, command: str, operand: str, opt: Options) -> str
 }
 
 test "commands answer from a synced index" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, MacPaths } {
         let root = sample("commands")?
         defer { let _ = try std.sys.Fs.remove_tree(root) }
 
@@ -108,7 +108,7 @@ test "commands answer from a synced index" {
 }
 
 test "a sync picks up edits, new files, deletions and new ignore rules" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, MacPaths } {
         let root = sample("sync")?
         defer { let _ = try std.sys.Fs.remove_tree(root) }
         assert ask(root, "sym", "handler", PLAIN).starts_with("packages/app/main.py:5-7")
@@ -139,7 +139,7 @@ test "a sync picks up edits, new files, deletions and new ignore rules" {
 }
 
 test "read lists the candidates when a name is ambiguous" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, MacPaths } {
         let root = sample("ambiguous")?
         defer { let _ = try std.sys.Fs.remove_tree(root) }
         put(root, "tools/log.py", "def log(x):\n    return x\n")?
@@ -192,13 +192,13 @@ priv fn overwrite(root: str, path: str, text: str) needs { std.os.Libc } fails {
 }
 
 /// How many files a sync parsed, or 999 when it failed.
-priv fn parsed(root: str) -> u64 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys } {
+priv fn parsed(root: str) -> u64 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys, MacPaths } {
     let opened = try open_index(root, false)
     match move opened { .Ok(ix) => { let n = ix.stats.parsed; ix.close(); n }, .Err(_) => 999 }
 }
 
 test "a file with a new time but the same contents is not parsed again" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, MacPaths } {
         let root = sample("touch")?
         defer { let _ = try std.sys.Fs.remove_tree(root) }
         let log = "export function log(message: string): void {\n  console.info(message)\n}\n"
@@ -214,5 +214,53 @@ test "a file with a new time but the same contents is not parsed again" {
         assert parsed(root) == 1
         assert ask(root, "sym", "tag", PLAIN).starts_with("packages/core/src/log.ts:1-3")
         assert parsed(root) == 0
+    }
+}
+
+/// Runs git in `root`, and says whether it worked.
+priv fn git(root: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    let c = std.sys.command("git")
+    for a in ["-C", root.clone(), "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"] { std.sys.arg(mut c, a.clone()) }
+    for a in args { std.sys.arg(mut c, a.clone()) }
+    try { let _ = std.sys.Process.run(c)?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
+}
+
+// One name in both Unicode forms, escaped so that no editor can change them.
+priv const COMPOSED: str = "caf\u{e9}"
+priv const DECOMPOSED: str = "cafe\u{301}"
+
+test "a file is found under every spelling a Mac accepts" {
+    if std.os.target_os() != 1u8 { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, MacPaths } {
+        let root = sample("spelling")?
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        put(root, "$DECOMPOSED/$DECOMPOSED.py", "def one():\n    return 1\n")?
+        put(root, "Case.py", "def two():\n    return 1\n")?
+        assert disk_spelling(root, "$COMPOSED/$COMPOSED.py") == "$DECOMPOSED/$DECOMPOSED.py"
+        assert disk_spelling(root, "case.py") == "Case.py"
+        assert disk_spelling(root, "gone.py") == "gone.py" && disk_spelling(root, "../x") == "../x" && disk_spelling(root, "") == ""
+        for dir in [COMPOSED, DECOMPOSED] { assert ask(root, "read", "$dir/$dir.py:one", PLAIN).contains("def one()") }
+        assert ask(root, "read", "case.py:two", PLAIN).contains("def two()")
+
+        // Git composes the accents, and keeps `Case.py` after a rename that only changes its case.
+        assert git(root, ["init", "-q"]) && git(root, ["config", "core.precomposeUnicode", "true"]) && git(root, ["config", "core.ignoreCase", "true"])
+        assert git(root, ["add", "-A"]) && git(root, ["commit", "-qm", "x"])
+        std.os.rename("$root/Case.py", "$root/case.py")?
+        overwrite(root, "case.py", "def two():\n    return 2\n")?
+        overwrite(root, "$DECOMPOSED/$DECOMPOSED.py", "def one():\n    return 2\n")?
+        let opened = try open_index(root, false)
+        match move opened {
+            .Err(_) => assert false
+            .Ok(ix) => {
+                let o = Out.new(false)
+                let r = try cmd_diff_ctx(mut ix, PLAIN, mut o)
+                ix.close()
+                assert r is .Ok(true)
+                let said = text(o)
+                assert said.contains("$DECOMPOSED/$DECOMPOSED.py:1-2 | function | def one()\n")
+                assert said.contains("case.py:1-2 | function | def two()\n")
+                assert !said.contains("outside any symbol")
+            }
+        }
     }
 }
