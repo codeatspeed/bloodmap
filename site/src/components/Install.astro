@@ -8,7 +8,7 @@ const repo = "https://github.com/codeatspeed/bloodmap";
     <div class="how">
       <h3>Install it</h3>
       <div class="cell"><pre data-copy tabindex="0" aria-label="Install command"><span class="loc">$</span> curl -fsSL https://codeatspeed.github.io/bloodmap/install.sh | sh</pre></div>
-      <p>For Linux and macOS. It checks the download and puts one file in <code>~/.local/bin</code>, without <code>sudo</code>.
+      <p>For Linux and macOS 15 or later. <a href="#platforms">Windows is not supported yet</a>. The script checks the download and puts one file in <code>~/.local/bin</code>, without <code>sudo</code>.
         <a href={`${repo}/blob/main/site/public/install.sh`}>Read the script</a>, or
         <a href={`${base}guide/#install`}>build it yourself</a>.</p>
       <h3>Then, in your project</h3>
@@ -27,7 +27,6 @@ const repo = "https://github.com/codeatspeed/bloodmap";
         <li><strong>Best in six languages.</strong> TypeScript, JavaScript, Python, Go, Rust and Blood. In C, C++, C# and Java it lists types and functions
           with a body, but not macros, typedefs, fields or prototypes.</li>
         <li><strong>It skips what git skips.</strong> Also <code>node_modules</code>, build output and the contents of files over 2 MB.</li>
-        <li><strong>Macs need macOS 15 or later.</strong> On Windows, use WSL.</li>
       </ul>
     </div>
   </div>

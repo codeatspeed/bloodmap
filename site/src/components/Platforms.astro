@@ -1,0 +1,42 @@
+---
+// Where bloodmap runs. The same table is in README.md, docs/guide.md, npm/bloodmap/README.md and PLATFORM_SUPPORT.md.
+const repo = "https://github.com/codeatspeed/bloodmap";
+const rows = [
+  { name: "Linux", which: "x64 and arm64", ok: true, note: "One static binary for each, for any distribution." },
+  { name: "macOS 15 or later", which: "Apple silicon", ok: true, note: "" },
+  { name: "macOS 15 or later", which: "Intel", ok: true, note: "Tested only on GitHub’s Intel Macs." },
+  { name: "macOS 14 or older", which: "", ok: false, note: "" },
+  { name: "Windows", which: "", ok: false, note: "There is no Windows binary. The Linux one may work in WSL, but we have not tested that." },
+];
+---
+<section class="wrap" id="platforms">
+  <h2>Where it runs</h2>
+  <p class="lede">Linux and recent Macs. Not Windows yet.</p>
+  <table>
+    <thead><tr><th scope="col">Platform</th><th scope="col">Status</th><th scope="col">Notes</th></tr></thead>
+    <tbody>
+      {rows.map((r) => <tr><th scope="row">{r.name}{r.which && <span>{r.which}</span>}</th><td class:list={["status", !r.ok && "no"]}>{r.ok ? "Supported" : "Not supported"}</td><td class="notes">{r.note}</td></tr>)}
+    </tbody>
+  </table>
+  <p class="more"><a href={`${repo}/blob/main/PLATFORM_SUPPORT.md`}>What was tested, and what Windows still needs</a></p>
+</section>
+
+<style>
+  table { width: 100%; margin-top: 2.2rem; border-collapse: collapse; }
+  th, td { padding: 0.95rem 1.5rem 0.95rem 0; border-top: 1px solid var(--edge); text-align: left; vertical-align: baseline; }
+  thead th { border-top: 0; padding-block: 0 0.6rem; color: var(--soft); font-weight: 500; font-size: 0.95rem; }
+  tbody th { min-width: 19rem; font-weight: 640; }
+  th span { display: inline-block; margin-left: 0.6rem; color: var(--soft); font-weight: 400; }
+  .status { white-space: nowrap; font-weight: 640; }
+  .no { color: var(--blood); }
+  .notes, .more { color: var(--soft); }
+  .more { margin-top: 1.4rem; }
+  @media (max-width: 40rem) {
+    thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    tbody tr { display: grid; grid-template-columns: 1fr auto; padding-block: 0.85rem; border-top: 1px solid var(--edge); }
+    tbody :is(th, td) { min-width: 0; padding: 0; border: 0; }
+    th span { display: block; margin: 0; }
+    .notes { grid-column: 1 / -1; }
+    .notes:not(:empty) { margin-top: 0.35rem; }
+  }
+</style>

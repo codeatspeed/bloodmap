@@ -17,7 +17,8 @@ main() {
   case "$(uname -s)" in
     Linux) os=linux ;;
     Darwin) os=darwin ;;
-    *) fail "there is no build for $(uname -s). On Windows, use WSL." ;;
+    MINGW* | MSYS* | CYGWIN*) fail "Windows is not supported yet. The Linux build may work in WSL, but that is untested." ;;
+    *) fail "there is no build for $(uname -s). It runs on Linux and macOS." ;;
   esac
   case "$(uname -m)" in
     x86_64 | amd64) cpu=x64 ;;

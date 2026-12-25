@@ -1,5 +1,17 @@
 # Platform support
 
+| Platform | Status | Notes |
+|---|---|---|
+| Linux, x64 and arm64 | **Supported** | One static binary for each, for any distribution |
+| macOS 15 or later, Apple silicon | **Supported** | |
+| macOS 15 or later, Intel | **Supported** | Tested only on GitHub's Intel Macs |
+| macOS 14 or older | **Not supported** | |
+| Windows | **Not supported** | There is no Windows binary. The Linux one may work in WSL, but we have not tested that |
+
+The rest of this page is the evidence.
+
+## Release targets
+
 Audited with Blood 0.0.20: on 2026-12-23 on x86-64 Linux (6-core EPYC, glibc host, clang/lld 20), and on
 2026-12-24 on a Mac (MacBook Air, Apple M2, 16 GB, macOS 27.0.1, Apple clang 21). "Ran" means the binary
 was executed on one of them.
@@ -117,7 +129,7 @@ pass, and the 7 that open an index time out. The hang fits the first of these re
 The first two may be fixed in Blood or worked around here, and the third is ours. After that it needs to pass
 the Windows job of `build-check.yml`, which may fail for now, and a `win32-x64` npm package and an installer, since `install.sh` is for POSIX shells.
 
-The npm shim therefore reports Windows as unsupported and suggests WSL, where the Linux build works.
+The npm shim therefore reports Windows as unsupported and suggests WSL. The Linux build may work there, but nobody has tested it.
 
 ## Package audit
 
