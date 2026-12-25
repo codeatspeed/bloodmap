@@ -31,3 +31,40 @@ jobs:
         run: git clone --quiet --depth 1 --branch 5.2 https://github.com/django/django.git "$RUNNER_TEMP/django"
       - name: Use every command
         run: bench/smoke.sh bloodmap "$RUNNER_TEMP/django"
+
+  # On Windows, bloodmap is used through WSL.
+  wsl:
+    name: WSL ${{ matrix.wsl }}, repository on the ${{ matrix.disk }} disk
+    strategy:
+      fail-fast: false
+      matrix:
+        wsl: [1, 2]
+        disk: [Linux, Windows]
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      BLOODMAP_VERSION: ${{ inputs.version }}
+      REPO: ${{ matrix.disk == 'Linux' && '/root/django' || '/mnt/c/django' }}
+      WSLENV: BLOODMAP_VERSION:REPO
+    defaults:
+      run:
+        shell: wsl-bash {0}
+    steps:
+      - run: git config --global core.autocrlf false
+        shell: pwsh
+      - uses: actions/checkout@v7
+      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: ${{ matrix.wsl }}
+          additional-packages: curl git python3 ca-certificates
+      - name: Install
+        run: |
+          uname -a
+          sh site/public/install.sh
+      - name: Use every command
+        run: |
+          git clone --quiet --depth 1 --branch 5.2 https://github.com/django/django.git "$REPO"
+          bench/smoke.sh ~/.local/bin/bloodmap "$REPO"
+      - name: Several processes at once
+        run: python3 bench/parallel.py ~/.local/bin/bloodmap "$REPO"
