@@ -84,8 +84,11 @@ Checked on the same Mac on 2026-12-25, with no change to the source:
   0.0.20 left the file there. A query straight after an edit to one Django file takes 31 ms instead of 26 ms.
   With 46 syncs killed midway, by both builds in turn, the index still matched a fresh one.
 - The same source gives a larger `darwin-arm64` binary: 5,118,405 bytes, where 0.0.20 gave 4,769,893. That is over
-  the 5 MB target. `darwin-x64` is 4,689,936 bytes and still needs the workaround. It was built, not run.
-- The Linux release binaries have not been built with 0.0.22 yet.
+  the 5 MB target. `darwin-x64` is 4,689,936 bytes and still needs the workaround.
+- [`build-check.yml`](.github/workflows/build-check.yml) builds the source on GitHub's machines. All four release
+  binaries passed `bench/smoke.sh`, `bench/consistency.py` and `bench/determinism.py`, `darwin-x64` on an Intel Mac. The
+  tests passed on x64 and arm64 Linux and on Apple silicon. There, with clang 18 on Linux, `linux-x64` was 5,636,536
+  bytes and `linux-arm64` 5,189,008, so only `darwin-x64` is under 5 MB.
 
 ## Each release
 
@@ -98,8 +101,9 @@ belong to an old interface with a different struct. `scripts/build-release.sh` n
 
 ## Windows: No-Go for npm
 
-Since 0.0.21 there is a Blood compiler for Windows x64, still marked experimental. With 0.0.22, bloodmap compiles to
-LLVM IR for `x86_64-pc-windows-msvc`. It has not been linked or run there, and from the source it would not work:
+Since 0.0.21 there is a Blood compiler for Windows x64, still marked experimental. With 0.0.22, bloodmap
+builds on GitHub's `windows-2025` machine, but does not work: `bloodmap map` hangs on its first index. 19 of the 26 tests
+pass, and the 7 that open an index time out. The hang fits the first of these reasons; the other two are from reading the source:
 
 1. A sync takes the index lock shared, then asks for it exclusively on the same descriptor. On Windows, Blood adds a
    second lock instead of upgrading the first, so the first index would hang
@@ -110,8 +114,8 @@ LLVM IR for `x86_64-pc-windows-msvc`. It has not been linked or run there, and f
 3. bloodmap looks for the repository's root by splitting the current directory at `/`, and takes only paths that start
    with `/` as absolute. Neither works with `C:\repo\src`.
 
-The first two may be fixed in Blood or worked around here, and the third is ours. After that it needs a build and
-`bench/smoke.sh` on a Windows machine, a `win32-x64` npm package and an installer, since `install.sh` is for POSIX shells.
+The first two may be fixed in Blood or worked around here, and the third is ours. After that it needs to pass
+the Windows job of `build-check.yml`, which may fail for now, and a `win32-x64` npm package and an installer, since `install.sh` is for POSIX shells.
 
 The npm shim therefore reports Windows as unsupported and suggests WSL, where the Linux build works.
 
