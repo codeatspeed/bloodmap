@@ -20,7 +20,7 @@ bloodmap map
 The first command builds the index. Every later one looks for changed files, updates what it has to, and
 answers. There is no server to start and nothing to rebuild by hand.
 
-To build it yourself, you need [Blood](https://github.com/anomalyco/blood) 0.0.20 and clang:
+To build it yourself, you need [Blood](https://github.com/anomalyco/blood) 0.0.22 and clang:
 
 ```sh
 git clone https://github.com/codeatspeed/bloodmap && cd bloodmap

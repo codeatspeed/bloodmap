@@ -83,12 +83,12 @@ Blood is a young language that compiles to native code through LLVM. It gave thi
 binary, cheap threads, and a type system in which each function declares whether it touches files, threads or
 the clock. bloodmap was also a way to find out what the language is like for a real tool.
 
-These are the rough edges it met in Blood 0.0.20:
+These are the rough edges it met in Blood 0.0.20, and 0.0.22 still has them:
 
 - Building for Intel Macs fails at the link step. [REPRO.md](../REPRO.md) has a small example and a way round it.
 - Release builds assume a processor with AVX2 unless told otherwise, and crash on older ones. The binaries
   here are built for any x86-64.
-- `--emit ir` ignores the optimisation level.
+- `--emit ir` cannot optimise. 0.0.20 ignored the level, and 0.0.22 refuses `--opt` beside it.
 - The static Linux build was about 1.5 times slower at answering until it got
   [its own `malloc`](../bench/README.md#why-the-static-linux-builds-replace-malloc). musl's was the cause, not Blood.
 

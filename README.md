@@ -163,7 +163,7 @@ writes the database file directly instead, which is many times faster than inser
 
 ## Development
 
-Needs [Blood](https://github.com/anomalyco/blood) 0.0.20 and clang on `PATH`. On a Mac, `xcode-select --install`
+Needs [Blood](https://github.com/anomalyco/blood) 0.0.22 and clang on `PATH`. On a Mac, `xcode-select --install`
 gives you clang.
 
 ```sh

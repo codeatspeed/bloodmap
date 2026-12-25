@@ -1,6 +1,6 @@
 # Blood compiler issues
 
-## `x86_64-apple-darwin` cannot be built (Blood 0.0.20)
+## `x86_64-apple-darwin` cannot be built (Blood 0.0.20 and 0.0.22)
 
 `package.blood`
 

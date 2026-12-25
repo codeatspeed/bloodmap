@@ -4,6 +4,9 @@ Audited with Blood 0.0.20: on 2026-12-23 on x86-64 Linux (6-core EPYC, glibc hos
 2026-12-24 on a Mac (MacBook Air, Apple M2, 16 GB, macOS 27.0.1, Apple clang 21). "Ran" means the binary
 was executed on one of them.
 
+On 2026-12-25 the source moved to Blood 0.0.22, and [the Mac checks were repeated](#blood-0022). The released
+0.2.0 binaries were built with 0.0.20, and the sizes in this table are from that audit.
+
 | npm package | Blood target | Status | Evidence |
 |---|---|---|---|
 | `@bloodmap/linux-x64` | `x86_64-unknown-linux-musl` | **Go** | static binary, ran |
@@ -66,6 +69,24 @@ did not accept the other spelling. The index now asks the system how the disk sp
 - Not tried: Rosetta, macOS versions other than 27.0.1, case-sensitive APFS, and external or
   network disks.
 
+## Blood 0.0.22
+
+Checked on the same Mac on 2026-12-25, with no change to the source:
+
+- `blood check` passes, and so do all 26 tests, `bench/smoke.sh`, `bench/consistency.py` and `bench/determinism.py`.
+- Four processes made 322 queries in 12 seconds while files changed and rebuilds were forced: no errors, and the
+  index matched a fresh one.
+- On Django, `sym`, `refs` and `map` answer the same as a 0.0.20 build and take as long. A forced rebuild took 182 ms
+  instead of 170 ms.
+- On all six benchmark repositories, the 0.0.20 and 0.0.22 builds write the same rows, ids and ranks, and give the same
+  792 answers. Either build can use and update an index the other made.
+- Closing a database now also folds its `-wal` file into `index.db` and deletes it, when no other process has it open.
+  0.0.20 left the file there. A query straight after an edit to one Django file takes 31 ms instead of 26 ms.
+  With 46 syncs killed midway, by both builds in turn, the index still matched a fresh one.
+- The same source gives a larger `darwin-arm64` binary: 5,118,405 bytes, where 0.0.20 gave 4,769,893. That is over
+  the 5 MB target. `darwin-x64` is 4,689,936 bytes and still needs the workaround. It was built, not run.
+- The Linux release binaries have not been built with 0.0.22 yet.
+
 ## Each release
 
 [`release-check.yml`](.github/workflows/release-check.yml) installs a release with the script from the website on
@@ -77,11 +98,20 @@ belong to an old interface with a different struct. `scripts/build-release.sh` n
 
 ## Windows: No-Go for npm
 
-1. Blood calls its `x86_64-pc-windows-msvc` target experimental.
-2. `bsqlite` on Windows refuses a shared WAL and takes exclusive locks, so two agents querying one
-   repository would block or fail. The index depends on WAL.
-3. It can't be built here: linking needs the Windows SDK libraries, and the `-gnu` triple fails
-   with "cannot resolve native inputs".
+Since 0.0.21 there is a Blood compiler for Windows x64, still marked experimental. With 0.0.22, bloodmap compiles to
+LLVM IR for `x86_64-pc-windows-msvc`. It has not been linked or run there, and from the source it would not work:
+
+1. A sync takes the index lock shared, then asks for it exclusively on the same descriptor. On Windows, Blood adds a
+   second lock instead of upgrading the first, so the first index would hang
+   ([blood#4297](https://github.com/anomalyco/blood/issues/4297)).
+2. `bsqlite` on Windows has no shared WAL: whoever opens the database to write locks it until they close it, and
+   bloodmap opens it that way even to answer a query. Two agents querying one repository would block or fail
+   ([blood#1423](https://github.com/anomalyco/blood/issues/1423)).
+3. bloodmap looks for the repository's root by splitting the current directory at `/`, and takes only paths that start
+   with `/` as absolute. Neither works with `C:\repo\src`.
+
+The first two may be fixed in Blood or worked around here, and the third is ours. After that it needs a build and
+`bench/smoke.sh` on a Windows machine, a `win32-x64` npm package and an installer, since `install.sh` is for POSIX shells.
 
 The npm shim therefore reports Windows as unsupported and suggests WSL, where the Linux build works.
 
