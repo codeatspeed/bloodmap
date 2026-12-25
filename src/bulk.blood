@@ -549,7 +549,8 @@ priv fn write_first_page(fd: std.os.Fd, roots: [u32; 10], pages: u32, spare: Vec
     p.push_str("SQLite format 3")
     p.push_byte(0)
     p.push_u16_be(PAGE.to_u16())
-    for b in [2u8, 2, 0, 64, 32, 32] { p.push_byte(b) } // WAL for writing and for reading
+    let journal = if uses_wal() { 2u8 } else { 1u8 }
+    for b in [journal, journal, 0, 64, 32, 32] { p.push_byte(b) } // for writing and for reading
     // change counter, page count, free list, schema cookie, schema format, cache size, vacuum, UTF-8
     for v in [1u32, pages, if spare.len() > 0 { spare[0] } else { 0 }, spare.len().to_u32(), 1, 4, 0, 0, 1, 0, 0, 0] { p.push_u32_be(v) }
     p.resize(92, 0)

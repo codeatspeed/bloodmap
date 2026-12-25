@@ -262,6 +262,7 @@ test "targets, paths and arguments" {
     assert split_target("Pool::new") == ("", "Pool::new")
     assert split_name("a.b.c") == ("a.b", "c") && split_name("Pool::new") == ("Pool", "new") && split_name("x") == ("", "x")
     assert clean_path("./a/b/") == "a/b" && clean_path(".") == "" && clean_path("./") == ""
+    assert clean_path(".\\a\\b\\") == if std.os.target() is .Windows { "a/b" } else { ".\\a\\b\\" }
     assert in_pkg("a/b.ts", "a") && !in_pkg("ab/c.ts", "a") && in_pkg("x", "")
     let a = parse_args(["sym", "--limit=5", "--pkg", "./web/", "--json", "query"])?
     assert a.command == "sym" && a.operands == ["query"] && a.opt.limit == 5 && a.opt.pkg == "web" && a.opt.json

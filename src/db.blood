@@ -6,11 +6,17 @@
 /// the database changes and rewritten after, so a crash in between causes a rebuild, never a stale index.
 ///
 /// `lock` is held shared by a query and exclusively by an update.
+///
+/// The database uses a write-ahead log, except on Windows, where `bsqlite` cannot share one between
+/// processes. There it has a rollback journal, and queries open it only to read.
 namespace bloodmap
 
 pub const DIR: str = ".bloodmap"
 /// Bump whenever the schema or what the parser records changes.
 pub const FORMAT: u32 = 3
+
+/// Whether the index has a write-ahead log.
+pub fn uses_wal() -> bool { !(std.os.target() is .Windows) }
 
 pub enum Fault { Os { what: str, code: i32 }, Sql(bsqlite.Error), Usage(str) }
 
@@ -82,14 +88,15 @@ pub fn find_root(start: str) -> str needs { std.os.Libc } {
     let workspace: Option<str> = .None
     let dir = start.clone()
     loop {
-        let at = if dir == "/" { "" } else { dir.clone() }
+        let at = if dir.ends_with("/") { dir[0..dir.len() - 1].clone() } else { dir.clone() }
         if exists("$at/$DIR/index.db") || exists("$at/.git") { return dir }
         if exists("$at/pnpm-workspace.yaml") || exists("$at/go.work") || manifest_says("$at/package.json", "\"workspaces\"") || manifest_says("$at/Cargo.toml", "[workspace]") {
             workspace = .Some(dir.clone())
         }
         match std.bytes.rfind_byte(at, '/') {
             .Some(0) => dir = "/"
-            .Some(i) => dir = at[0..i].clone()
+            // `C:` alone would mean the current directory of that drive.
+            .Some(i) => dir = if i == 2 && at.byte(1) == ':' && at.len() > 3 { at[0..3].clone() } else { at[0..i].clone() }
             .None => return workspace ?? start.clone()
         }
     }
@@ -151,10 +158,12 @@ priv fn sync_and_open(root: str, dir: str, fd: std.os.DirFd, lock: std.os.Fd, fo
         let seen = snapshot_id(dir)
         plan = plan_sync(root, dir, fd, mut stats)
         if plan is .Clean {
-            let first = try open_database(dir)
+            let first = try open_to_read(dir)
             match move first { .Ok(db) => return (db, stats), .Err(_) => () }
         }
-        // Upgrading the lock lets another process in between; if it synced, this plan is out of date.
+        // Another process can get in between; if it synced, this plan is out of date. No system upgrades a
+        // lock in one step, and on Windows, Blood 0.0.22 waits forever for the shared one (blood#4297).
+        take_lock(lock, .Unlock)?
         take_lock(lock, .Exclusive)?
         if snapshot_id(dir) != seen { plan = plan_sync(root, dir, fd, mut stats) }
     } else {
@@ -195,6 +204,13 @@ priv fn take_lock(lock: std.os.Fd, how: std.os.FlockMode) needs { std.os.Libc } 
 
 priv fn open_database(dir: str) -> bsqlite.Database needs { std.sys.Fs } fails { Fault } {
     let r = try bsqlite.Database.open_rw_trusted("$dir/index.db")
+    match move r { .Ok(db) => db, .Err(e) => fail Fault.Sql(e) }
+}
+
+/// Opens the database for a query, beside others that do the same.
+priv fn open_to_read(dir: str) -> bsqlite.Database needs { std.sys.Fs } fails { Fault } {
+    if uses_wal() { return open_database(dir)? }
+    let r = try bsqlite.Database.open("$dir/index.db")
     match move r { .Ok(db) => db, .Err(e) => fail Fault.Sql(e) }
 }
 

@@ -71,8 +71,17 @@ pub fn in_pkg(path: str, pkg: str) -> bool {
     pkg.len() == 0 || (path.starts_with(pkg) && (path.len() == pkg.len() || path.byte(pkg.len()) == '/'))
 }
 
+/// `path` with `/` between its parts, as in the index. Windows also takes `\`, which elsewhere can be part of a name.
+pub fn slashes(path: str) -> str {
+    if !(std.os.target() is .Windows) { return path[0..path.len()].clone() }
+    let b = std.bytes.Bytes.with_capacity(path.len())
+    for i in 0..path.len() { b.push_byte(if path.byte(i) == '\\' { '/' } else { path.byte(i) }) }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
 /// `a/b/` and `./a/b` as they appear in the index.
-pub fn clean_path(p: str) -> str {
+pub fn clean_path(path: str) -> str {
+    let p = slashes(path)
     let (from, to): (u64, u64) = (0, p.len())
     while from + 1 < to && p.byte(from) == '.' && p.byte(from + 1) == '/' { from += 2 }
     while to > from && p.byte(to - 1) == '/' { to -= 1 }

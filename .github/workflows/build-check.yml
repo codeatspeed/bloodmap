@@ -4,7 +4,7 @@ name: Build check
 
 on:
   push:
-    branches: [main, "blood-*"]
+    branches: [main, "blood-*", windows]
     paths: [src/**, scripts/**, bench/*.sh, bench/*.py, bench/generate.mjs, package.blood, package.lock, .github/workflows/build-check.yml]
   pull_request:
     paths: [src/**, scripts/**, bench/*.sh, bench/*.py, bench/generate.mjs, package.blood, package.lock, .github/workflows/build-check.yml]
@@ -107,6 +107,8 @@ jobs:
           python3 bench/consistency.py "$RUNNER_TEMP/bin/bloodmap" "$RUNNER_TEMP/generated"
       - name: Every rebuild gives the same answers
         run: python3 bench/determinism.py "$RUNNER_TEMP/django" "$RUNNER_TEMP/bin/bloodmap"
+      - name: Several processes at once
+        run: python3 bench/parallel.py "$RUNNER_TEMP/bin/bloodmap" "$RUNNER_TEMP/django"
 
   # Not supported yet: PLATFORM_SUPPORT.md says why. This shows how far it gets, and does not fail the run.
   windows:
@@ -146,3 +148,17 @@ jobs:
         run: |
           git clone --quiet --depth 1 --branch 5.2 https://github.com/django/django.git "$RUNNER_TEMP/django"
           timeout 180 bench/smoke.sh "$PWD/bloodmap.exe" "$RUNNER_TEMP/django"
+      - name: Updates give the same index as a rebuild
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          node bench/generate.mjs "$RUNNER_TEMP/generated"
+          python bench/consistency.py ./bloodmap.exe "$RUNNER_TEMP/generated"
+      - name: Every rebuild gives the same answers
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: python bench/determinism.py "$RUNNER_TEMP/django" ./bloodmap.exe
+      - name: Several processes at once
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: python bench/parallel.py ./bloodmap.exe "$RUNNER_TEMP/django"

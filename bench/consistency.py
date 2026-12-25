@@ -15,7 +15,7 @@ def sync(*extra):
 
 def content():
     """Everything but ids and ranks, which an update may assign differently."""
-    c = sqlite3.connect(f"file:{db}", uri=True)
+    c = sqlite3.connect(db)
     ok = c.execute("PRAGMA integrity_check").fetchall()
     assert ok == [("ok",)], ok[:5]
     q = lambda s: sorted(c.execute(s).fetchall(), key=repr)
