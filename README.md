@@ -53,7 +53,7 @@ src/router/linear-router/router.test.ts
 curl -fsSL https://codeatspeed.github.io/bloodmap/install.sh | sh
 ```
 
-For Linux (x64 and arm64) and macOS 15 or later. **Windows is [not supported](#platforms).** [The script](site/public/install.sh) downloads one file from the
+For Linux (x64 and arm64) and macOS 15 or later. On Windows, run it inside [WSL 2](#platforms). [The script](site/public/install.sh) downloads one file from the
 [latest release](https://github.com/codeatspeed/bloodmap/releases/latest), compares its checksum, and puts it in
 `~/.local/bin`. It is not on npm yet.
 
@@ -140,9 +140,10 @@ slightly less complete. [Every question, and how we asked](BENCHMARKS.md#with-a-
 | macOS 15 or later, Apple silicon | **Supported** | |
 | macOS 15 or later, Intel | **Supported** | Tested only on GitHub's Intel Macs |
 | macOS 14 or older | **Not supported** | |
-| Windows | **Not supported** | There is no Windows binary. The Linux one may work in WSL, but we have not tested that |
+| Windows, through WSL 2 | **Supported** | Install and run it inside WSL 2, and keep the repository on its Linux disk, not under `/mnt/c` |
+| Windows without WSL, or WSL 1 | **Not supported** | There is no native Windows version yet |
 
-[PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md) says what was tested, and what Windows still needs.
+[PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md) says what was tested, and what a native Windows version still needs.
 
 ## How it works
 

@@ -24,7 +24,8 @@ npx bloodmap init --agent            # teach your agents these commands
 | macOS 15 or later, Apple silicon | **Supported** | |
 | macOS 15 or later, Intel | **Supported** | Tested only on GitHub's Intel Macs |
 | macOS 14 or older | **Not supported** | |
-| Windows | **Not supported** | There is no Windows binary. The Linux one may work in WSL, but we have not tested that |
+| Windows, through WSL 2 | **Supported** | Install and run it inside WSL 2, and keep the repository on its Linux disk, not under `/mnt/c` |
+| Windows without WSL, or WSL 1 | **Not supported** | There is no native Windows version yet |
 
 The index is kept in `.bloodmap/`, which ignores itself in git. `npx` and Node add start-up time to
 each call; for full speed, run the native binary from `node_modules/@bloodmap/<platform>/bin/`.

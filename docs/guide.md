@@ -6,7 +6,7 @@
 curl -fsSL https://codeatspeed.github.io/bloodmap/install.sh | sh
 ```
 
-For Linux and macOS 15 or later. Windows is [not supported](#platforms).
+For Linux and macOS 15 or later. On Windows, run it inside [WSL 2](#platforms).
 
 This downloads the binary for your machine from the
 [latest release](https://github.com/codeatspeed/bloodmap/releases/latest), compares its checksum, and puts it
@@ -38,9 +38,10 @@ blood build --release -o bloodmap
 | macOS 15 or later, Apple silicon | **Supported** | |
 | macOS 15 or later, Intel | **Supported** | Tested only on GitHub's Intel Macs |
 | macOS 14 or older | **Not supported** | |
-| Windows | **Not supported** | There is no Windows binary. The Linux one may work in WSL, but we have not tested that |
+| Windows, through WSL 2 | **Supported** | Install and run it inside WSL 2, and keep the repository on its Linux disk, not under `/mnt/c` |
+| Windows without WSL, or WSL 1 | **Not supported** | There is no native Windows version yet |
 
-[PLATFORM_SUPPORT.md](../PLATFORM_SUPPORT.md) says what was tested, and what Windows still needs.
+[PLATFORM_SUPPORT.md](../PLATFORM_SUPPORT.md) says what was tested, and what a native Windows version still needs.
 
 ## Teach your agent
 
@@ -210,5 +211,5 @@ changes your source. [How it works](how-it-works.md) has the details.
 - bloodmap is written in Blood, a language in pre-alpha. Expect rough edges.
 - Ranks are recomputed on a full build, which happens by itself after about a tenth of the files have
   changed. Until then, new symbols rank last.
-- It does not run on Windows, or on macOS 14 or older. The Intel Mac and arm64 Linux builds get less use than
+- On Windows it runs only inside WSL 2, and it does not run on macOS 14 or older. The Intel Mac and arm64 Linux builds get less use than
   the others. See [Platforms](#platforms).

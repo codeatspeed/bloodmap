@@ -6,19 +6,20 @@ const rows = [
   { name: "macOS 15 or later", which: "Apple silicon", ok: true, note: "" },
   { name: "macOS 15 or later", which: "Intel", ok: true, note: "Tested only on GitHub’s Intel Macs." },
   { name: "macOS 14 or older", which: "", ok: false, note: "" },
-  { name: "Windows", which: "", ok: false, note: "There is no Windows binary. The Linux one may work in WSL, but we have not tested that." },
+  { name: "Windows", which: "through WSL 2", ok: true, note: "Install and run it inside WSL 2, and keep your repository on its Linux disk, not under /mnt/c." },
+  { name: "Windows", which: "without WSL, or WSL 1", ok: false, note: "There is no native Windows version yet." },
 ];
 ---
 <section class="wrap" id="platforms">
   <h2>Where it runs</h2>
-  <p class="lede">Linux and recent Macs. Not Windows yet.</p>
+  <p class="lede">Linux and recent Macs, and Windows through WSL 2.</p>
   <table>
     <thead><tr><th scope="col">Platform</th><th scope="col">Status</th><th scope="col">Notes</th></tr></thead>
     <tbody>
       {rows.map((r) => <tr><th scope="row">{r.name}{r.which && <span>{r.which}</span>}</th><td class:list={["status", !r.ok && "no"]}>{r.ok ? "Supported" : "Not supported"}</td><td class="notes">{r.note}</td></tr>)}
     </tbody>
   </table>
-  <p class="more"><a href={`${repo}/blob/main/PLATFORM_SUPPORT.md`}>What was tested, and what Windows still needs</a></p>
+  <p class="more"><a href={`${repo}/blob/main/PLATFORM_SUPPORT.md`}>What was tested, and what a native Windows version still needs</a></p>
 </section>
 
 <style>

@@ -15,7 +15,7 @@ function fail(message) {
 function findBinary() {
   if (process.env.BLOODMAP_BINARY) return process.env.BLOODMAP_BINARY;
   if (!SUPPORTED.includes(platform)) {
-    const hint = process.platform === "win32" ? " Windows is not supported yet. The Linux build may work in WSL, but that is untested." : "";
+    const hint = process.platform === "win32" ? " On Windows, install and run it inside WSL 2." : "";
     fail(`no binary for ${platform}. Supported: ${SUPPORTED.join(", ")}.${hint}`);
   }
   try {

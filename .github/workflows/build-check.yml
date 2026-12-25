@@ -110,7 +110,7 @@ jobs:
 
   # Not supported yet: PLATFORM_SUPPORT.md says why. This shows how far it gets, and does not fail the run.
   windows:
-    name: Windows (not supported yet)
+    name: Native Windows (not supported yet)
     runs-on: windows-2025
     timeout-minutes: 30
     continue-on-error: true

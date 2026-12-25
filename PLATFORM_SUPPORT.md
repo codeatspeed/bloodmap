@@ -6,7 +6,8 @@
 | macOS 15 or later, Apple silicon | **Supported** | |
 | macOS 15 or later, Intel | **Supported** | Tested only on GitHub's Intel Macs |
 | macOS 14 or older | **Not supported** | |
-| Windows | **Not supported** | There is no Windows binary. The Linux one may work in WSL, but we have not tested that |
+| Windows, through WSL 2 | **Supported** | Install and run it inside WSL 2, and keep the repository on its Linux disk, not under `/mnt/c` |
+| Windows without WSL, or WSL 1 | **Not supported** | There is no native Windows version yet |
 
 The rest of this page is the evidence.
 
@@ -111,7 +112,19 @@ command on Django 5.2, and SQLite's integrity check on the index. Versions 0.1.0
 The first Intel build did not: it failed on its first index. On x86-64 macOS, the plain names `fstat`, `lstat` and `fstatat`
 belong to an old interface with a different struct. `scripts/build-release.sh` now names the current ones.
 
-## Windows: No-Go for npm
+## WSL
+
+Checked on 2026-12-25 on GitHub's `windows-2025` machine (x64), with Ubuntu 24.04 and the released 0.2.0, installed by
+`install.sh`:
+
+| | Repository on the Linux disk | Repository under `/mnt/c` |
+|---|---|---|
+| WSL 2 | `bench/smoke.sh` passes. 661 queries from four processes while files changed: no errors | `bench/smoke.sh` passes, but the first index of Django took 9.6 s instead of 0.2 s, and several processes at once fail with "cannot lock the index" |
+| WSL 1 | fails: "index error: i/o error" | fails the same way |
+
+`release-check.yml` repeats the one that works for each release. WSL on arm64 Windows has not been tried.
+
+## Native Windows: No-Go for npm
 
 Since 0.0.21 there is a Blood compiler for Windows x64, still marked experimental. With 0.0.22, bloodmap
 builds on GitHub's `windows-2025` machine, but does not work: `bloodmap map` hangs on its first index. 19 of the 26 tests
@@ -129,7 +142,7 @@ pass, and the 7 that open an index time out. The hang fits the first of these re
 The first two may be fixed in Blood or worked around here, and the third is ours. After that it needs to pass
 the Windows job of `build-check.yml`, which may fail for now, and a `win32-x64` npm package and an installer, since `install.sh` is for POSIX shells.
 
-The npm shim therefore reports Windows as unsupported and suggests WSL. The Linux build may work there, but nobody has tested it.
+The npm shim therefore has no Windows binary, and tells people to use WSL 2.
 
 ## Package audit
 

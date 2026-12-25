@@ -32,19 +32,14 @@ jobs:
       - name: Use every command
         run: bench/smoke.sh bloodmap "$RUNNER_TEMP/django"
 
-  # On Windows, bloodmap is used through WSL.
+  # On Windows, bloodmap is used through WSL 2. PLATFORM_SUPPORT.md says what fails in WSL 1 and under /mnt/c.
   wsl:
-    name: WSL ${{ matrix.wsl }}, repository on the ${{ matrix.disk }} disk
-    strategy:
-      fail-fast: false
-      matrix:
-        wsl: [1, 2]
-        disk: [Linux, Windows]
+    name: install (WSL 2)
     runs-on: windows-2025
     timeout-minutes: 25
     env:
       BLOODMAP_VERSION: ${{ inputs.version }}
-      REPO: ${{ matrix.disk == 'Linux' && '/root/django' || '/mnt/c/django' }}
+      REPO: /root/django
       WSLENV: BLOODMAP_VERSION:REPO
     defaults:
       run:
@@ -56,7 +51,7 @@ jobs:
       - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
         with:
           distribution: Ubuntu-24.04
-          wsl-version: ${{ matrix.wsl }}
+          wsl-version: 2
           additional-packages: curl git python3 ca-certificates
       - name: Install
         run: |
