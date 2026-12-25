@@ -1,0 +1,148 @@
+# Builds this source with Blood and uses the result, on each platform a release is built for.
+# release-check.yml does the same for binaries that are already released.
+name: Build check
+
+on:
+  push:
+    branches: [main, "blood-*"]
+    paths: [src/**, scripts/**, bench/*.sh, bench/*.py, bench/generate.mjs, package.blood, package.lock, .github/workflows/build-check.yml]
+  pull_request:
+    paths: [src/**, scripts/**, bench/*.sh, bench/*.py, bench/generate.mjs, package.blood, package.lock, .github/workflows/build-check.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD: 0.0.22
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: linux-x64, test: true }
+          - { os: ubuntu-24.04-arm, target: linux-arm64, test: true }
+          - { os: macos-15, target: darwin-arm64, test: true }
+          # There is no Blood for Intel Macs, so this is built on Apple silicon and used on Intel below.
+          - { os: macos-15, target: darwin-x64, test: false }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD/tools/install/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install lld and a musl sysroot
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends clang lld
+          mkdir "$RUNNER_TEMP/deb" "$RUNNER_TEMP/musl"
+          (cd "$RUNNER_TEMP/deb" && apt-get download musl musl-dev)
+          for deb in "$RUNNER_TEMP"/deb/*.deb; do dpkg -x "$deb" "$RUNNER_TEMP/musl"; done
+          {
+            echo "MUSL_X64=$RUNNER_TEMP/musl"
+            echo "MUSL_ARM64=$RUNNER_TEMP/musl"
+            echo "GCC_ARM64=$(dirname "$(gcc -print-libgcc-file-name)")"
+          } >> "$GITHUB_ENV"
+      - name: Find the macOS SDK
+        if: runner.os == 'macOS'
+        run: echo "MACOS_SDK=$(xcrun --show-sdk-path)" >> "$GITHUB_ENV"
+      - name: Fetch the libraries
+        run: |
+          blood --version
+          clang --version
+          blood pkg fetch
+      - name: Check and test
+        if: matrix.test
+        run: |
+          blood check
+          blood test
+      - name: Build the release binary
+        run: scripts/build-release.sh ${{ matrix.target }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: npm/${{ matrix.target }}/bin/bloodmap
+          if-no-files-found: error
+          retention-days: 7
+
+  use:
+    name: Use ${{ matrix.target }}
+    needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: linux-x64 }
+          - { os: ubuntu-24.04-arm, target: linux-arm64 }
+          - { os: macos-15, target: darwin-arm64 }
+          - { os: macos-15-intel, target: darwin-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.target }}
+          path: ${{ runner.temp }}/bin
+      - run: chmod +x "$RUNNER_TEMP/bin/bloodmap"
+      - name: Use every command
+        run: |
+          git clone --quiet --depth 1 --branch 5.2 https://github.com/django/django.git "$RUNNER_TEMP/django"
+          bench/smoke.sh "$RUNNER_TEMP/bin/bloodmap" "$RUNNER_TEMP/django"
+      - name: Updates give the same index as a rebuild
+        run: |
+          node bench/generate.mjs "$RUNNER_TEMP/generated"
+          python3 bench/consistency.py "$RUNNER_TEMP/bin/bloodmap" "$RUNNER_TEMP/generated"
+      - name: Every rebuild gives the same answers
+        run: python3 bench/determinism.py "$RUNNER_TEMP/django" "$RUNNER_TEMP/bin/bloodmap"
+
+  # Not supported yet: PLATFORM_SUPPORT.md says why. This shows how far it gets, and does not fail the run.
+  windows:
+    name: Windows (not supported yet)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP\install.ps1" "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD/tools/install/install.ps1"
+          pwsh -NoProfile -File "$env:RUNNER_TEMP\install.ps1" -Version $env:BLOOD -InstallRoot "$env:RUNNER_TEMP\blood" -NoPathUpdate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$env:RUNNER_TEMP\blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Fetch the libraries
+        run: |
+          blood --version
+          clang --version
+          blood pkg fetch
+      - run: blood check
+      - name: Test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: blood test
+      - name: Build
+        if: ${{ !cancelled() }}
+        run: blood build --release -o bloodmap.exe
+      - name: Use every command
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          git clone --quiet --depth 1 --branch 5.2 https://github.com/django/django.git "$RUNNER_TEMP/django"
+          timeout 180 bench/smoke.sh "$PWD/bloodmap.exe" "$RUNNER_TEMP/django"
