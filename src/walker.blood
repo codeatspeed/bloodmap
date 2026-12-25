@@ -51,7 +51,9 @@ priv fn cstr(b: std.bytes.Bytes) -> [u8] { b.view_range(0, b.len() - 1) }
 /// Appends `dir/leaf` and its NUL to the tree's paths.
 priv fn Tree.push_path(mut t: Tree, dir: [u8], leaf: [u8]) -> (u32, u32) {
     let off = t.paths.len()
-    t.paths.push_bytes(dir)
+    // `walk` joins directories with `\` on Windows, where no name has one.
+    if std.os.target() is .Windows { for i in 0..dir.len() { t.paths.push_byte(if dir[i] == '\\' { '/' } else { dir[i] }) } }
+    else { t.paths.push_bytes(dir) }
     if dir.len() > 0 && leaf.len() > 0 { t.paths.push_byte('/') }
     t.paths.push_bytes(leaf)
     let len = t.paths.len() - off
