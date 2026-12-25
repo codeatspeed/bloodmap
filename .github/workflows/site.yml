@@ -3,7 +3,7 @@ name: Site
 on:
   push:
     branches: [main]
-    paths: [site/**, bench/results/**, bench/README.md, BENCHMARKS.md, bench/agents.json, docs/guide.md, docs/how-it-works.md, .github/workflows/site.yml]
+    paths: [site/**, bench/results/**, bench/README.md, BENCHMARKS.md, bench/agents.json, docs/guide.md, docs/how-it-works.md, npm/bloodmap/package.json, .github/workflows/site.yml]
   workflow_dispatch:
 
 permissions:

@@ -1,0 +1,10 @@
+---
+// The version, beside the name on every page. npm/shim.test.mjs checks that it is the program's own.
+import { version } from "../../../npm/bloodmap/package.json";
+---
+<a class="version" href="https://github.com/codeatspeed/bloodmap/releases/latest" aria-label={`Version ${version}, latest release`}>v{version}</a>
+
+<style>
+  .version { flex: none; padding: 0.1rem 0.5rem; border: 1px solid var(--edge); border-radius: 2px; color: var(--soft); font-size: 0.85rem; font-variant-numeric: tabular-nums; line-height: 1.5; text-decoration: none; white-space: nowrap; }
+  .version:hover { border-color: var(--ink); color: var(--ink); }
+</style>

@@ -2,6 +2,7 @@
 // A whole window to explore three real indexes in. Everything in it was printed by bloodmap beforehand.
 import Invert from "../components/Invert.astro";
 import Logo from "../components/Logo.astro";
+import Version from "../components/Version.astro";
 import Page from "../layouts/Page.astro";
 const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
 const repos = [["hono", "hono", "TypeScript"], ["django", "Django", "Python"], ["cargo", "Cargo", "Rust"]];
@@ -11,6 +12,7 @@ const commands = ["refs", "read", "sym", "map"];
   <div class="page" data-from={`${base}playground/`}>
     <header>
       <a class="logo" href={base} aria-label="bloodmap, home"><Logo /></a>
+      <Version />
       <nav aria-label="Repository">
         {repos.map(([id, name, lang]) => <button type="button" data-repo={id}>{name} <small>{lang}</small></button>)}
       </nav>

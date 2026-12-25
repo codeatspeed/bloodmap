@@ -2,11 +2,12 @@
 // The name and the pages, on top of every page but the playground.
 import Invert from "./Invert.astro";
 import Logo from "./Logo.astro";
+import Version from "./Version.astro";
 const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
 const pages = [["Playground", "playground/"], ["Guide", "guide/"], ["How it works", "how-it-works/"], ["Benchmarks", "benchmarks/"]];
 ---
 <div class="top">
-  <a class="name" href={base} aria-label="bloodmap, home"><Logo /></a>
+  <div class="brand"><a class="name" href={base} aria-label="bloodmap, home"><Logo /></a><Version /></div>
   <nav aria-label="Website">
     {pages.map(([name, to]) => <a href={base + to} aria-current={Astro.url.pathname.replace(/\/?$/, "/") === base + to ? "page" : undefined}>{name}</a>)}
     <a href="https://github.com/codeatspeed/bloodmap">GitHub</a>
@@ -16,6 +17,7 @@ const pages = [["Playground", "playground/"], ["Guide", "guide/"], ["How it work
 
 <style>
   .top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.4rem 2rem; padding-block: 1rem; }
+  .brand { display: flex; align-items: center; gap: 0.8rem; }
   .name { width: 10.5rem; color: var(--ink); }
   .name:hover { color: var(--ink); }
   .name :global(svg) { display: block; width: 100%; height: auto; }
